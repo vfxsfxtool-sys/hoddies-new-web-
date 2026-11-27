@@ -1,0 +1,113 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { Search, X } from 'lucide-react';
+import { filterAndSortHoodies, formatPKR } from '../lib/commerce';
+import { HoodieProduct } from '../lib/types';
+import { SafeImage } from './SafeImage';
+
+interface SearchOverlayProps {
+  open: boolean;
+  hoodies: HoodieProduct[];
+  onClose: () => void;
+  onSelectProduct: (product: HoodieProduct) => void;
+}
+
+export const SearchOverlay: React.FC<SearchOverlayProps> = ({
+  open,
+  hoodies,
+  onClose,
+  onSelectProduct,
+}) => {
+  const [query, setQuery] = useState('');
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
+  const results = useMemo(
+    () => filterAndSortHoodies(hoodies, { searchQuery: query }),
+    [hoodies, query]
+  );
+
+  if (!open) return null;
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Search ZORVIQUE hoodies"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/50 backdrop-blur-xs pt-16 px-4"
+    >
+      <div className="w-full max-w-2xl bg-[#F7F7F5] rounded-3xl border border-[#DCDCD5] shadow-2xl overflow-hidden">
+        <div className="flex items-center gap-3 px-5 py-4 border-b border-[#E5E5DF] bg-[#FFFFFF]">
+          <Search className="w-4 h-4 text-[#6E6E68] shrink-0" />
+          <label htmlFor="global-search-input" className="sr-only">
+            Search ZORVIQUE hoodies
+          </label>
+          <input
+            id="global-search-input"
+            type="search"
+            autoFocus
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search Kora, Vesper, 480 GSM, terracotta..."
+            className="flex-1 bg-transparent text-[15px] text-[#111111] placeholder:text-[#8E8E87] focus:outline-none"
+          />
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close search"
+            className="w-8 h-8 rounded-full hover:bg-[#EFEFEA] inline-flex items-center justify-center text-[#111111]"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="max-h-[420px] overflow-y-auto p-4 space-y-2">
+          {results.length === 0 ? (
+            <p className="py-10 text-center text-[14px] text-[#6E6E68]">
+              No hoodies found for “{query}”.
+            </p>
+          ) : (
+            results.map((product) => (
+              <button
+                key={product.id}
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onSelectProduct(product);
+                }}
+                className="w-full flex items-center justify-between gap-4 p-3 rounded-2xl hover:bg-[#EFEFEA] transition-colors text-left"
+              >
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <div className="w-14 h-14 rounded-xl overflow-hidden bg-[#E7E7E1] shrink-0">
+                    <SafeImage
+                      src={product.variants[0]?.imageUrl || ''}
+                      alt={product.name}
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="font-display text-[15px] font-semibold text-[#111111] truncate">
+                      {product.name}
+                    </p>
+                    <p className="text-[12px] text-[#6E6E68] truncate">
+                      {product.category} · {product.gsm} GSM · {product.variants.length} colours
+                    </p>
+                  </div>
+                </div>
+                <span className="font-mono text-[13px] font-medium text-[#111111] tabular-nums shrink-0">
+                  {formatPKR(product.pricePkr)}
+                </span>
+              </button>
+            ))
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
