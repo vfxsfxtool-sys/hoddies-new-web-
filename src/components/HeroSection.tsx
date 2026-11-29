@@ -1,7 +1,13 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Pause, Play } from 'lucide-react';
 import { DEFAULT_STORE_SETTINGS } from '../lib/catalog';
-import { formatPKR, resolveCollectionProducts } from '../lib/commerce';
+import {
+  formatPKR,
+  getDefaultVariant,
+  getEffectiveVariantPricing,
+  getVariantImages,
+  resolveCollectionProducts,
+} from '../lib/commerce';
 import { HeroCollection, HoodieProduct, HoodieVariant, StoreSettings } from '../lib/types';
 import { SafeImage } from './SafeImage';
 
@@ -63,8 +69,8 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
 
   const getActiveVariant = useCallback(
     (product: HoodieProduct): HoodieVariant => {
-      const varId = selectedVariantByProduct[product.id] || product.variants[0]?.id;
-      return product.variants.find((v) => v.id === varId) || product.variants[0];
+      const preferred = selectedVariantByProduct[product.id];
+      return getDefaultVariant(product, preferred) || product.variants[0];
     },
     [selectedVariantByProduct]
   );
@@ -73,6 +79,12 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
   const activeProduct = activeBundle?.product || null;
   const collectionProducts = activeBundle?.allProducts || [];
   const activeVariant = activeProduct ? getActiveVariant(activeProduct) : null;
+  const activeVariantImage = activeVariant
+    ? getVariantImages(activeVariant, activeProduct)[0] || activeVariant.imageUrl
+    : '';
+  const activePricing = activeProduct
+    ? getEffectiveVariantPricing(activeProduct, activeVariant)
+    : null;
 
   const startTransition = useCallback(
     (dir: 'next' | 'prev', applyNextState: () => void) => {
@@ -88,7 +100,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
       setExitingSnapshot({
         key: `${activeCollection.id}-${activeProduct.id}-${transitionTick}`,
         heroWord: activeCollection.heroWord || activeCollection.name.toUpperCase(),
-        imageUrl: activeVariant.imageUrl,
+        imageUrl: activeVariantImage,
       });
       setTransitionTick((t) => t + 1);
       applyNextState();
@@ -339,7 +351,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
             >
               <SafeImage
                 key={activeVariant.id}
-                src={activeVariant.imageUrl}
+                src={activeVariantImage}
                 alt={`ZORVIQUE ${activeCollection.name} — ${activeProduct.name} hoodie in ${activeVariant.colorName}`}
                 className="animate-color-fade w-full h-full object-cover brightness-[1.03] contrast-[1.02] transition-transform duration-500 ease-out group-hover:scale-[1.03]"
               />
@@ -451,7 +463,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
               onClick={() => onSelectProduct(activeProduct, activeVariant.id)}
               className="px-5 py-2.5 text-[13px] font-semibold text-[#F7F7F5] bg-[#111111] rounded-full hover:bg-[#2A2A27] transition-colors whitespace-nowrap shrink-0 font-mono tabular-nums"
             >
-              Shop {activeProduct.name} · {formatPKR(activeProduct.pricePkr)}
+              Shop {activeProduct.name} · {formatPKR(activePricing?.pricePkr ?? activeProduct.pricePkr)}
             </button>
           </div>
         </div>

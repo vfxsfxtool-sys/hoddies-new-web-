@@ -12,19 +12,60 @@ import {
   INITIAL_ORDERS,
 } from './src/lib/catalog';
 import {
+  buildSizeInventoryFromTotal,
   calculateCartTotals,
+  dedupeMediaUrls,
+  dedupeSizes,
   deriveHeroWord,
   generateNextOrderNumber,
+  getThresholdDiscountOptions,
+  getTotalProductStock,
+  normalizeProducts,
+  normalizeSizeLabel,
+  normalizeStoreSettings,
+  normalizeVariant,
+  phonesMatch,
+  restoreOrderStockOnce,
+  sanitizeOrderForTracking,
+  validateAndApplyOrderStock,
   validatePakistanCheckout,
+  validateProductReviewInput,
 } from './src/lib/commerce';
 import {
+  CustomerAccountRecord,
+  CustomerUser,
   HeroCollection,
   HoodieProduct,
+  HoodieVariant,
   OrderRecord,
   OrderStatus,
+  OrderStatusHistoryEntry,
+  ProductReview,
+  ReviewStatus,
   StoreData,
   StoreSettings,
+  WishlistItem,
 } from './src/lib/types';
+import {
+  addSupabaseSubscriber,
+  checkSupabaseHealth,
+  deleteSupabaseProduct,
+  deleteSupabaseReview,
+  deleteSupabaseWishlistItem,
+  insertSupabaseOrder,
+  isSupabaseConfigured,
+  loadStoreFromSupabase,
+  saveSupabaseAdminAuth,
+  updateSupabaseOrder,
+  updateSupabaseProductStock,
+  uploadMediaToSupabase,
+  upsertSupabaseCollection,
+  upsertSupabaseCustomer,
+  upsertSupabaseProduct,
+  upsertSupabaseReview,
+  upsertSupabaseSettings,
+  upsertSupabaseWishlistItem,
+} from './supabase-store';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -42,6 +83,29 @@ function safeEqualHex(aHex: string, bHex: string): boolean {
   const bBuf = Buffer.from(bHex, 'hex');
   if (aBuf.length !== bBuf.length) return false;
   return crypto.timingSafeEqual(aBuf, bBuf);
+}
+
+function safeEqualToken(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  const aBuf = Buffer.from(a, 'utf8');
+  const bBuf = Buffer.from(b, 'utf8');
+  if (aBuf.length !== bBuf.length) return false;
+  return crypto.timingSafeEqual(aBuf, bBuf);
+}
+
+let orderMutexQueue: Promise<void> = Promise.resolve();
+async function withOrderLock<T>(fn: () => Promise<T>): Promise<T> {
+  const previous = orderMutexQueue;
+  let release!: () => void;
+  orderMutexQueue = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await previous;
+  try {
+    return await fn();
+  } finally {
+    release();
+  }
 }
 
 function hashPasswordScrypt(password: string, salt?: string): { salt: string; passwordHash: string } {
@@ -93,6 +157,129 @@ function verifyAdminToken(authHeader?: string): string | null {
   }
 }
 
+const CUSTOMER_COOKIE_NAME = 'zrv_customer_session';
+const CUSTOMER_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+function parseCookies(cookieHeader?: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!cookieHeader) return out;
+  for (const part of cookieHeader.split(';')) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx === -1) continue;
+    const key = part.slice(0, eqIdx).trim();
+    const val = part.slice(eqIdx + 1).trim();
+    if (!key) continue;
+    try {
+      out[key] = decodeURIComponent(val);
+    } catch {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+function createCustomerToken(customer: CustomerUser): string {
+  const payload = {
+    sub: customer.id,
+    email: customer.email,
+    fullName: customer.fullName,
+    exp: Date.now() + CUSTOMER_SESSION_TTL_MS,
+  };
+  const payloadB64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sigHex = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(`cust:${payloadB64}`)
+    .digest('hex');
+  return `${payloadB64}.${sigHex}`;
+}
+
+function verifyCustomerToken(token?: string): CustomerUser | null {
+  if (!token) return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [payloadB64, sigHex] = parts;
+  const expectedSig = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(`cust:${payloadB64}`)
+    .digest('hex');
+  if (!safeEqualHex(sigHex, expectedSig)) return null;
+  try {
+    const decoded = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as {
+      sub?: string;
+      email?: string;
+      fullName?: string;
+      exp?: number;
+    };
+    if (!decoded.sub || !decoded.email || !decoded.exp || Date.now() > decoded.exp) return null;
+    return {
+      id: decoded.sub,
+      email: decoded.email,
+      fullName: decoded.fullName || '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+function isRequestHttps(req: Request): boolean {
+  const xfProto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+  return req.secure || xfProto === 'https';
+}
+
+function setCustomerSessionCookie(req: Request, res: Response, customer: CustomerUser): void {
+  const token = createCustomerToken(customer);
+  const maxAgeSec = Math.floor(CUSTOMER_SESSION_TTL_MS / 1000);
+  const parts = [
+    `${CUSTOMER_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    `Max-Age=${maxAgeSec}`,
+    'HttpOnly',
+  ];
+  if (isRequestHttps(req)) {
+    parts.push('SameSite=None', 'Secure', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function clearCustomerSessionCookie(req: Request, res: Response): void {
+  const parts = [
+    `${CUSTOMER_COOKIE_NAME}=`,
+    'Path=/',
+    'Max-Age=0',
+    'HttpOnly',
+  ];
+  if (isRequestHttps(req)) {
+    parts.push('SameSite=None', 'Secure', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function getAuthenticatedCustomer(req: Request): CustomerUser | null {
+  const cookies = parseCookies(req.headers.cookie);
+  return verifyCustomerToken(cookies[CUSTOMER_COOKIE_NAME]);
+}
+
+function requireCsrfHeader(req: Request, res: Response): boolean {
+  const xhr = String(req.headers['x-requested-with'] || '');
+  if (xhr === 'XMLHttpRequest') return true;
+  const origin = String(req.headers.origin || '');
+  const host = String(req.headers.host || '');
+  if (origin && host) {
+    try {
+      const originHost = new URL(origin).host;
+      if (originHost === host) return true;
+    } catch {
+      // Fall through
+    }
+  }
+  res.status(403).json({ error: 'Invalid request origin.' });
+  return false;
+}
+
 function requireAdmin(req: Request, res: Response, next: NextFunction): void {
   const verifiedEmail = verifyAdminToken(req.headers.authorization);
   if (!verifiedEmail) {
@@ -117,7 +304,7 @@ function loadStore(): StoreData {
           needsSave = true;
         }
 
-        const products: HoodieProduct[] = parsed.products.map((prod) => {
+        const rawProducts: HoodieProduct[] = parsed.products.map((prod) => {
           if (prod.collectionId) return prod;
           needsSave = true;
           const seededMatch = INITIAL_HOODIES.find((h) => h.id === prod.id);
@@ -126,11 +313,9 @@ function loadStore(): StoreData {
             collectionId: seededMatch?.collectionId || collections[0]?.id || 'col-daily-wear',
           };
         });
+        const products = normalizeProducts(rawProducts, INITIAL_HOODIES);
 
-        const settings: StoreSettings = {
-          ...DEFAULT_STORE_SETTINGS,
-          ...(parsed.settings || {}),
-        };
+        const settings = normalizeStoreSettings(parsed.settings, DEFAULT_STORE_SETTINGS);
         if (
           !parsed.settings ||
           Object.keys(DEFAULT_STORE_SETTINGS).some(
@@ -146,6 +331,10 @@ function loadStore(): StoreData {
           orders: parsed.orders,
           subscribers: Array.isArray(parsed.subscribers) ? parsed.subscribers : [],
           settings,
+          customers: Array.isArray(parsed.customers) ? parsed.customers : [],
+          wishlists:
+            parsed.wishlists && typeof parsed.wishlists === 'object' ? parsed.wishlists : {},
+          reviews: Array.isArray(parsed.reviews) ? parsed.reviews : [],
           ...(parsed.adminAuth ? { adminAuth: parsed.adminAuth } : {}),
         };
         if (needsSave) {
@@ -163,6 +352,9 @@ function loadStore(): StoreData {
     orders: INITIAL_ORDERS,
     subscribers: [],
     settings: { ...DEFAULT_STORE_SETTINGS },
+    customers: [],
+    wishlists: {},
+    reviews: [],
   };
   saveStore(initial);
   return initial;
@@ -173,6 +365,15 @@ function saveStore(store: StoreData): void {
     fs.mkdirSync(DATA_DIR, { recursive: true });
   }
   fs.writeFileSync(STORE_FILE, JSON.stringify(store, null, 2), 'utf-8');
+}
+
+async function loadActiveStore(): Promise<StoreData> {
+  const localStore = loadStore();
+  if (!isSupabaseConfigured()) {
+    return localStore;
+  }
+  const remoteStore = await loadStoreFromSupabase(localStore);
+  return remoteStore || localStore;
 }
 
 async function startServer() {
@@ -199,118 +400,168 @@ async function startServer() {
     '/api/admin/upload',
     express.json({ limit: '25mb' }),
     requireAdmin,
-    (req, res) => {
-      const mimeType = String(req.body?.mimeType || '').trim().toLowerCase();
-      const rawData = String(req.body?.dataBase64 || '').trim();
-      const ext = ALLOWED_UPLOAD_MIME[mimeType];
+    async (req, res, next) => {
+      try {
+        const mimeType = String(req.body?.mimeType || '').trim().toLowerCase();
+        const rawData = String(req.body?.dataBase64 || '').trim();
+        const ext = ALLOWED_UPLOAD_MIME[mimeType];
 
-      if (!ext) {
-        res.status(400).json({ error: 'Unsupported file type. Upload JPG, PNG, WebP, MP4, or WebM.' });
-        return;
-      }
-      if (!rawData) {
-        res.status(400).json({ error: 'Empty file payload.' });
-        return;
-      }
+        if (!ext) {
+          res.status(400).json({ error: 'Unsupported file type. Upload JPG, PNG, WebP, MP4, WebM, or MOV.' });
+          return;
+        }
+        if (!rawData) {
+          res.status(400).json({ error: 'Empty file payload.' });
+          return;
+        }
 
-      const base64Body = rawData.includes(',') ? rawData.split(',')[1] : rawData;
-      const buffer = Buffer.from(base64Body, 'base64');
-      if (buffer.length === 0 || buffer.length > 20 * 1024 * 1024) {
-        res.status(400).json({ error: 'File must be non-empty and under 20 MB.' });
-        return;
-      }
+        const base64Body = rawData.includes(',') ? rawData.split(',')[1] : rawData;
+        const buffer = Buffer.from(base64Body, 'base64');
+        if (buffer.length === 0 || buffer.length > 20 * 1024 * 1024) {
+          res.status(400).json({ error: 'File must be non-empty and under 20 MB.' });
+          return;
+        }
 
-      const fileName = `zrv-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}${ext}`;
-      fs.writeFileSync(path.join(UPLOADS_DIR, fileName), buffer);
-      res.status(201).json({ url: `/uploads/${fileName}` });
+        const fileName = `zrv-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}${ext}`;
+        if (isSupabaseConfigured()) {
+          const publicUrl = await uploadMediaToSupabase(fileName, buffer, mimeType);
+          if (publicUrl) {
+            res.status(201).json({ url: publicUrl });
+            return;
+          }
+        }
+
+        const targetPath = path.resolve(UPLOADS_DIR, fileName);
+        if (!targetPath.startsWith(UPLOADS_DIR + path.sep)) {
+          res.status(400).json({ error: 'Invalid upload destination.' });
+          return;
+        }
+        fs.writeFileSync(targetPath, buffer);
+        res.status(201).json({ url: `/uploads/${fileName}` });
+      } catch (err) {
+        next(err);
+      }
     }
   );
 
-  app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, brand: 'ZORVIQUE' });
-  });
-
-  app.get('/api/admin/auth/status', (_req, res) => {
-    const store = loadStore();
-    const envPasscode = (process.env.ADMIN_PASSCODE || '').trim();
+  app.get('/api/health', async (req, res) => {
+    const configured = isSupabaseConfigured();
+    if (req.query.deep === '1') {
+      const supabase = await checkSupabaseHealth();
+      res.json({
+        ok: true,
+        brand: 'ZORVIQUE',
+        database: configured && supabase.tablesReady ? 'supabase' : 'local-json',
+        supabase,
+      });
+      return;
+    }
     res.json({
-      configured: Boolean(envPasscode || store.adminAuth),
-      adminEmail: ADMIN_EMAIL,
+      ok: true,
+      brand: 'ZORVIQUE',
+      database: configured ? 'supabase' : 'local-json',
     });
   });
 
-  app.post('/api/admin/auth/setup', (req, res) => {
-    const envPasscode = (process.env.ADMIN_PASSCODE || '').trim();
-    const store = loadStore();
-    if (envPasscode || store.adminAuth) {
-      res.status(409).json({ error: 'Admin access is already configured. Please sign in.' });
-      return;
+  app.get('/api/admin/auth/status', async (_req, res, next) => {
+    try {
+      const store = await loadActiveStore();
+      const envPasscode = (process.env.ADMIN_PASSCODE || '').trim();
+      res.json({
+        configured: Boolean(envPasscode || store.adminAuth),
+        adminEmail: ADMIN_EMAIL,
+      });
+    } catch (err) {
+      next(err);
     }
-
-    const email = String(req.body?.email || '').trim().toLowerCase();
-    const password = String(req.body?.password || '');
-
-    if (email !== ADMIN_EMAIL) {
-      res.status(403).json({ error: 'Authorized admin email mismatch.' });
-      return;
-    }
-    if (password.length < 8) {
-      res.status(400).json({ error: 'Passcode must be at least 8 characters long.' });
-      return;
-    }
-
-    const { salt, passwordHash } = hashPasswordScrypt(password);
-    store.adminAuth = { email: ADMIN_EMAIL, salt, passwordHash };
-    saveStore(store);
-
-    const token = createAdminToken(ADMIN_EMAIL);
-    res.status(201).json({ token, email: ADMIN_EMAIL });
   });
 
-  app.post('/api/admin/auth/login', (req, res) => {
-    const email = String(req.body?.email || '').trim().toLowerCase();
-    const password = String(req.body?.password || '');
+  app.post('/api/admin/auth/setup', async (req, res, next) => {
+    try {
+      const envPasscode = (process.env.ADMIN_PASSCODE || '').trim();
+      const store = await loadActiveStore();
+      if (envPasscode || store.adminAuth) {
+        res.status(409).json({ error: 'Admin access is already configured. Please sign in.' });
+        return;
+      }
 
-    if (!email || !password || email !== ADMIN_EMAIL) {
-      res.status(401).json({ error: 'Invalid admin email or password.' });
-      return;
+      const email = String(req.body?.email || '').trim().toLowerCase();
+      const password = String(req.body?.password || '');
+
+      if (email !== ADMIN_EMAIL) {
+        res.status(403).json({ error: 'Authorized admin email mismatch.' });
+        return;
+      }
+      if (password.length < 8) {
+        res.status(400).json({ error: 'Passcode must be at least 8 characters long.' });
+        return;
+      }
+
+      const { salt, passwordHash } = hashPasswordScrypt(password);
+      store.adminAuth = { email: ADMIN_EMAIL, salt, passwordHash };
+      saveStore(store);
+      await saveSupabaseAdminAuth(store.adminAuth);
+
+      const token = createAdminToken(ADMIN_EMAIL);
+      res.status(201).json({ token, email: ADMIN_EMAIL });
+    } catch (err) {
+      next(err);
     }
+  });
 
-    const envPasscode = (process.env.ADMIN_PASSCODE || '').trim();
-    const store = loadStore();
+  app.post('/api/admin/auth/login', async (req, res, next) => {
+    try {
+      const email = String(req.body?.email || '').trim().toLowerCase();
+      const password = String(req.body?.password || '');
 
-    if (envPasscode) {
-      if (!verifyEnvPasscode(password, envPasscode)) {
+      if (!email || !password || email !== ADMIN_EMAIL) {
         res.status(401).json({ error: 'Invalid admin email or password.' });
         return;
       }
+
+      const envPasscode = (process.env.ADMIN_PASSCODE || '').trim();
+      const store = await loadActiveStore();
+
+      if (envPasscode) {
+        if (!verifyEnvPasscode(password, envPasscode)) {
+          res.status(401).json({ error: 'Invalid admin email or password.' });
+          return;
+        }
+        res.json({ token: createAdminToken(ADMIN_EMAIL), email: ADMIN_EMAIL });
+        return;
+      }
+
+      if (!store.adminAuth) {
+        res.status(400).json({ error: 'Admin passcode not yet claimed. Complete first-time setup.' });
+        return;
+      }
+
+      const { passwordHash } = hashPasswordScrypt(password, store.adminAuth.salt);
+      if (!safeEqualHex(passwordHash, store.adminAuth.passwordHash)) {
+        res.status(401).json({ error: 'Invalid admin email or password.' });
+        return;
+      }
+
       res.json({ token: createAdminToken(ADMIN_EMAIL), email: ADMIN_EMAIL });
-      return;
+    } catch (err) {
+      next(err);
     }
-
-    if (!store.adminAuth) {
-      res.status(400).json({ error: 'Admin passcode not yet claimed. Complete first-time setup.' });
-      return;
-    }
-
-    const { passwordHash } = hashPasswordScrypt(password, store.adminAuth.salt);
-    if (!safeEqualHex(passwordHash, store.adminAuth.passwordHash)) {
-      res.status(401).json({ error: 'Invalid admin email or password.' });
-      return;
-    }
-
-    res.json({ token: createAdminToken(ADMIN_EMAIL), email: ADMIN_EMAIL });
   });
 
-  app.get('/api/settings', (_req, res) => {
-    const store = loadStore();
-    res.json({ settings: store.settings || DEFAULT_STORE_SETTINGS });
+  app.get('/api/settings', async (_req, res, next) => {
+    try {
+      const store = await loadActiveStore();
+      res.json({ settings: store.settings || DEFAULT_STORE_SETTINGS });
+    } catch (err) {
+      next(err);
+    }
   });
 
-  app.patch('/api/settings', requireAdmin, (req, res) => {
-    const body = (req.body || {}) as Partial<StoreSettings>;
-    const store = loadStore();
-    const current = store.settings || { ...DEFAULT_STORE_SETTINGS };
+  app.patch('/api/settings', requireAdmin, async (req, res, next) => {
+    try {
+      const body = (req.body || {}) as Partial<StoreSettings>;
+      const store = await loadActiveStore();
+      const current = store.settings || { ...DEFAULT_STORE_SETTINGS };
 
     const nextEnableCod = body.enableCod !== undefined ? Boolean(body.enableCod) : current.enableCod;
     const nextEnableJazzCash =
@@ -331,10 +582,26 @@ async function startServer() {
       body.standardShippingPkr !== undefined
         ? Math.max(0, Math.round(Number(body.standardShippingPkr)))
         : current.standardShippingPkr;
+    const cleanLowStockThreshold =
+      body.lowStockThreshold !== undefined
+        ? Math.max(1, Math.min(100, Math.round(Number(body.lowStockThreshold))))
+        : current.lowStockThreshold ?? DEFAULT_STORE_SETTINGS.lowStockThreshold;
     const cleanPromoPct =
       body.promoDiscountPct !== undefined
         ? Math.max(0, Math.min(80, Math.round(Number(body.promoDiscountPct))))
         : current.promoDiscountPct;
+    const cleanThresholdDiscMin =
+      body.thresholdDiscountMinSubtotalPkr !== undefined
+        ? Math.max(0, Math.min(10000000, Math.round(Number(body.thresholdDiscountMinSubtotalPkr))))
+        : current.thresholdDiscountMinSubtotalPkr;
+    const cleanThresholdDiscPct =
+      body.thresholdDiscountPct !== undefined
+        ? Math.max(0, Math.min(80, Math.round(Number(body.thresholdDiscountPct))))
+        : current.thresholdDiscountPct;
+    const cleanThresholdDiscMax =
+      body.thresholdDiscountMaxPkr !== undefined
+        ? Math.max(0, Math.min(10000000, Math.round(Number(body.thresholdDiscountMaxPkr))))
+        : current.thresholdDiscountMaxPkr ?? 0;
 
     const updated: StoreSettings = {
       ...current,
@@ -426,6 +693,9 @@ async function startServer() {
       standardShippingPkr: Number.isFinite(cleanShippingFee)
         ? cleanShippingFee
         : current.standardShippingPkr,
+      lowStockThreshold: Number.isFinite(cleanLowStockThreshold)
+        ? cleanLowStockThreshold
+        : current.lowStockThreshold ?? DEFAULT_STORE_SETTINGS.lowStockThreshold,
       ...(body.deliveryEstimateText !== undefined
         ? {
             deliveryEstimateText:
@@ -450,6 +720,23 @@ async function startServer() {
         : {}),
       promoDiscountPct: Number.isFinite(cleanPromoPct) ? cleanPromoPct : current.promoDiscountPct,
       ...(body.promoActive !== undefined ? { promoActive: Boolean(body.promoActive) } : {}),
+      ...(body.thresholdDiscountActive !== undefined
+        ? { thresholdDiscountActive: Boolean(body.thresholdDiscountActive) }
+        : {}),
+      thresholdDiscountMinSubtotalPkr: Number.isFinite(cleanThresholdDiscMin)
+        ? cleanThresholdDiscMin
+        : current.thresholdDiscountMinSubtotalPkr,
+      thresholdDiscountPct: Number.isFinite(cleanThresholdDiscPct)
+        ? cleanThresholdDiscPct
+        : current.thresholdDiscountPct,
+      thresholdDiscountMaxPkr: Number.isFinite(cleanThresholdDiscMax)
+        ? cleanThresholdDiscMax
+        : current.thresholdDiscountMaxPkr ?? 0,
+      ...(body.thresholdDiscountMessage !== undefined
+        ? {
+            thresholdDiscountMessage: String(body.thresholdDiscountMessage).trim().slice(0, 180),
+          }
+        : {}),
       enableCod: nextEnableCod,
       enableJazzCash: nextEnableJazzCash,
       enableEasypaisa: nextEnableEasypaisa,
@@ -482,313 +769,1195 @@ async function startServer() {
         : {}),
     };
 
-    store.settings = updated;
-    saveStore(store);
-    res.json({ settings: updated });
-  });
-
-  app.get('/api/admin/subscribers', requireAdmin, (_req, res) => {
-    const store = loadStore();
-    res.json({ subscribers: store.subscribers });
-  });
-
-  app.get('/api/collections', (_req, res) => {
-    const store = loadStore();
-    res.json({ collections: store.collections });
-  });
-
-  app.patch('/api/collections/:id', requireAdmin, (req, res) => {
-    const { id } = req.params;
-    const body = (req.body || {}) as Partial<HeroCollection>;
-    const store = loadStore();
-    const index = store.collections.findIndex((c) => c.id === id);
-
-    if (index === -1) {
-      res.status(404).json({ error: 'Collection not found.' });
-      return;
+      store.settings = updated;
+      saveStore(store);
+      await upsertSupabaseSettings(updated);
+      res.json({ settings: updated });
+    } catch (err) {
+      next(err);
     }
+  });
 
-    const current = store.collections[index];
-    let nextName = current.name;
-    let nextHeroWord = current.heroWord;
+  app.get('/api/admin/subscribers', requireAdmin, async (_req, res, next) => {
+    try {
+      const store = await loadActiveStore();
+      res.json({ subscribers: store.subscribers });
+    } catch (err) {
+      next(err);
+    }
+  });
 
-    if (body.name !== undefined) {
+  app.get('/api/collections', async (_req, res, next) => {
+    try {
+      const store = await loadActiveStore();
+      res.json({ collections: store.collections });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.patch('/api/collections/:id', requireAdmin, async (req, res, next) => {
+    try {
+      const id = String(req.params.id);
+      const body = (req.body || {}) as Partial<HeroCollection>;
+      const store = await loadActiveStore();
+      const index = store.collections.findIndex((c) => c.id === id);
+
+      if (index === -1) {
+        res.status(404).json({ error: 'Collection not found.' });
+        return;
+      }
+
+      const current = store.collections[index];
+      let nextName = current.name;
+      let nextHeroWord = current.heroWord;
+
+      if (body.name !== undefined) {
+        const cleanName = String(body.name).trim();
+        if (cleanName.length < 2 || cleanName.length > 32) {
+          res.status(400).json({ error: 'Collection name must be between 2 and 32 characters.' });
+          return;
+        }
+        nextName = cleanName;
+        nextHeroWord = deriveHeroWord(cleanName);
+      }
+
+      let nextProductId = current.productId;
+      if (body.productId !== undefined) {
+        const candidateId = String(body.productId).trim();
+        const exists = store.products.some((p) => p.id === candidateId);
+        if (!exists) {
+          res.status(400).json({ error: 'Selected hoodie product was not found.' });
+          return;
+        }
+        nextProductId = candidateId;
+      }
+
+      let nextTagline = current.tagline;
+      if (body.tagline !== undefined) {
+        nextTagline = String(body.tagline).trim().slice(0, 180) || current.tagline;
+      }
+
+      const updated: HeroCollection = {
+        ...current,
+        name: nextName,
+        heroWord: nextHeroWord,
+        productId: nextProductId,
+        tagline: nextTagline,
+      };
+
+      store.collections[index] = updated;
+      saveStore(store);
+      await upsertSupabaseCollection(updated, index);
+      res.json({ collection: updated });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/products', async (_req, res, next) => {
+    try {
+      const store = await loadActiveStore();
+      res.json({ products: store.products });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/products', requireAdmin, async (req, res, next) => {
+    try {
+      const body = req.body as Partial<HoodieProduct>;
+      if (!body.name || !body.category || !body.pricePkr || Number(body.pricePkr) <= 0) {
+        res.status(400).json({ error: 'Name, category, and positive PKR price are required.' });
+        return;
+      }
+
+      const store = await loadActiveStore();
+      const id = `zrv-${Date.now().toString(36)}`;
       const cleanName = String(body.name).trim();
-      if (cleanName.length < 2 || cleanName.length > 32) {
-        res.status(400).json({ error: 'Collection name must be between 2 and 32 characters.' });
-        return;
-      }
-      nextName = cleanName;
-      nextHeroWord = deriveHeroWord(cleanName);
-    }
+      const heroWord =
+        (body.heroWord || cleanName).toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10) || 'ZORVIQUE';
+      const gsm = Number(body.gsm) || 480;
+      const validCollectionId =
+        body.collectionId && store.collections.some((c) => c.id === body.collectionId)
+          ? body.collectionId
+          : store.collections[0]?.id || 'col-daily-wear';
 
-    let nextProductId = current.productId;
-    if (body.productId !== undefined) {
-      const candidateId = String(body.productId).trim();
-      const exists = store.products.some((p) => p.id === candidateId);
-      if (!exists) {
-        res.status(400).json({ error: 'Selected hoodie product was not found.' });
-        return;
-      }
-      nextProductId = candidateId;
-    }
+      const sellingPrice = Math.round(Number(body.pricePkr));
+      const rawCompareAt =
+        body.compareAtPkr !== undefined && body.compareAtPkr !== null
+          ? Math.round(Number(body.compareAtPkr))
+          : undefined;
+      const compareAtPkr =
+        rawCompareAt && Number.isFinite(rawCompareAt) && rawCompareAt > sellingPrice
+          ? rawCompareAt
+          : undefined;
 
-    let nextTagline = current.tagline;
-    if (body.tagline !== undefined) {
-      nextTagline = String(body.tagline).trim().slice(0, 180) || current.tagline;
-    }
+      const productImages = dedupeMediaUrls([
+        body.primaryImageUrl,
+        ...(Array.isArray(body.images) ? body.images : []),
+      ]);
+      const productVideos = dedupeMediaUrls([
+        body.videoUrl,
+        ...(Array.isArray(body.videos) ? body.videos : []),
+      ]);
 
-    const updated: HeroCollection = {
-      ...current,
-      name: nextName,
-      heroWord: nextHeroWord,
-      productId: nextProductId,
-      tagline: nextTagline,
-    };
+      const requestedSizes =
+        Array.isArray(body.sizes) && body.sizes.length > 0
+          ? dedupeSizes(body.sizes)
+          : ['S', 'M', 'L', 'XL', 'XXL'];
 
-    store.collections[index] = updated;
-    saveStore(store);
-    res.json({ collection: updated });
-  });
-
-  app.get('/api/products', (_req, res) => {
-    const store = loadStore();
-    res.json({ products: store.products });
-  });
-
-  app.post('/api/products', requireAdmin, (req, res) => {
-    const body = req.body as Partial<HoodieProduct>;
-    if (!body.name || !body.category || !body.pricePkr || Number(body.pricePkr) <= 0) {
-      res.status(400).json({ error: 'Name, category, and positive PKR price are required.' });
-      return;
-    }
-
-    const store = loadStore();
-    const id = `zrv-${Date.now().toString(36)}`;
-    const cleanName = String(body.name).trim();
-    const heroWord = (body.heroWord || cleanName).toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10) || 'ZORVIQUE';
-    const gsm = Number(body.gsm) || 480;
-    const validCollectionId =
-      body.collectionId && store.collections.some((c) => c.id === body.collectionId)
-        ? body.collectionId
-        : store.collections[0]?.id || 'col-daily-wear';
-
-    const newProduct: HoodieProduct = {
-      id,
-      slug: cleanName.toLowerCase().replace(/\s+/g, '-'),
-      name: cleanName,
-      heroWord,
-      category: body.category,
-      collectionId: validCollectionId,
-      pricePkr: Math.round(Number(body.pricePkr)),
-      gsm,
-      fabricComposition: body.fabricComposition || '100% Combed Pakistani Cotton Fleece',
-      fitLabel: body.fitLabel || 'Boxy Dropped Shoulder',
-      shortDescription:
-        body.shortDescription ||
-        `A ${gsm} GSM heavyweight hoodie knitted in Faisalabad with clean architectural seams.`,
-      editorialNote:
-        body.editorialNote || 'Crafted in small batches for year-round wear across Pakistan.',
-      badge: body.badge || 'New',
-      featuredInHero: Boolean(body.featuredInHero),
-      isNewArrival: body.isNewArrival ?? true,
-      isBestSeller: Boolean(body.isBestSeller),
-      stock: Math.max(0, Math.round(Number(body.stock ?? 25))),
-      sizes: Array.isArray(body.sizes) && body.sizes.length > 0 ? body.sizes : ['S', 'M', 'L', 'XL'],
-      ...(typeof body.videoUrl === 'string' && body.videoUrl.trim()
-        ? { videoUrl: body.videoUrl.trim() }
-        : {}),
-      specs: {
-        weight: `${gsm} GSM`,
-        cotton: '100% Cotton',
-        shrinkage: 'Pre-shrunk',
-      },
-      variants:
+      const fallbackImg = productImages[0] || INITIAL_HOODIES[0].variants[0].imageUrl;
+      const normalizedVariants: HoodieVariant[] =
         Array.isArray(body.variants) && body.variants.length > 0
-          ? body.variants
+          ? body.variants.map((v, idx) => normalizeVariant(v, idx, fallbackImg))
           : [
               {
                 id: `${id}-default`,
                 colorName: 'Chalk / Raw',
                 swatchHex: '#EDEBE4',
-                imageUrl: INITIAL_HOODIES[0].variants[0].imageUrl,
+                imageUrl: fallbackImg,
+                images: productImages.length > 0 ? productImages : [fallbackImg],
+                sizeInventory: buildSizeInventoryFromTotal(
+                  requestedSizes,
+                  Math.max(0, Math.round(Number(body.stock ?? 25))),
+                  `ZRV-${heroWord.slice(0, 4)}-CHK`
+                ),
+                stock: Math.max(0, Math.round(Number(body.stock ?? 25))),
               },
-            ],
-    };
+            ];
 
-    store.products = [newProduct, ...store.products];
-    saveStore(store);
-    res.status(201).json({ product: newProduct });
-  });
+      const variantSizes = dedupeSizes(
+        normalizedVariants.flatMap((v) =>
+          Array.isArray(v.sizeInventory) ? v.sizeInventory.map((s) => s.size) : []
+        )
+      );
+      const effectiveSizes = variantSizes.length > 0 ? variantSizes : requestedSizes;
 
-  app.patch('/api/products/:id', requireAdmin, (req, res) => {
-    const { id } = req.params;
-    const updates = req.body as Partial<HoodieProduct>;
-    const store = loadStore();
-    const index = store.products.findIndex((p) => p.id === id);
+      const defaultVariantId =
+        body.defaultVariantId && normalizedVariants.some((v) => v.id === body.defaultVariantId)
+          ? body.defaultVariantId
+          : normalizedVariants[0]?.id;
 
-    if (index === -1) {
-      res.status(404).json({ error: 'Hoodie not found.' });
-      return;
-    }
+      const draftProduct: HoodieProduct = {
+        id,
+        slug: cleanName.toLowerCase().replace(/\s+/g, '-'),
+        name: cleanName,
+        heroWord,
+        category: body.category,
+        collectionId: validCollectionId,
+        pricePkr: sellingPrice,
+        ...(compareAtPkr ? { compareAtPkr } : {}),
+        gsm,
+        fabricComposition: body.fabricComposition || '100% Combed Pakistani Cotton Fleece',
+        fitLabel: body.fitLabel || 'Boxy Dropped Shoulder',
+        shortDescription:
+          body.shortDescription ||
+          `A ${gsm} GSM heavyweight hoodie knitted in Faisalabad with clean architectural seams.`,
+        editorialNote:
+          body.editorialNote || 'Crafted in small batches for year-round wear across Pakistan.',
+        badge: body.badge || 'New',
+        featuredInHero: Boolean(body.featuredInHero),
+        isNewArrival: body.isNewArrival ?? true,
+        isBestSeller: Boolean(body.isBestSeller),
+        stock: Math.max(0, Math.round(Number(body.stock ?? 25))),
+        sizes: effectiveSizes,
+        ...(defaultVariantId ? { defaultVariantId } : {}),
+        ...(productImages.length > 0
+          ? {
+              images: productImages,
+              primaryImageUrl:
+                body.primaryImageUrl && productImages.includes(body.primaryImageUrl)
+                  ? body.primaryImageUrl
+                  : productImages[0],
+            }
+          : {}),
+        ...(productVideos.length > 0
+          ? { videos: productVideos, videoUrl: productVideos[0] }
+          : {}),
+        specs: {
+          weight: `${gsm} GSM`,
+          cotton: '100% Cotton',
+          shrinkage: 'Pre-shrunk',
+        },
+        variants: normalizedVariants,
+      };
 
-    const current = store.products[index];
-    const updated: HoodieProduct = {
-      ...current,
-      ...(updates.name ? { name: String(updates.name).trim() } : {}),
-      ...(updates.category ? { category: updates.category } : {}),
-      ...(updates.collectionId && store.collections.some((c) => c.id === updates.collectionId)
-        ? { collectionId: updates.collectionId }
-        : {}),
-      ...(updates.pricePkr !== undefined && Number(updates.pricePkr) > 0
-        ? { pricePkr: Math.round(Number(updates.pricePkr)) }
-        : {}),
-      ...(updates.stock !== undefined && Number(updates.stock) >= 0
-        ? { stock: Math.round(Number(updates.stock)) }
-        : {}),
-      ...(updates.gsm !== undefined && Number(updates.gsm) > 0
-        ? {
-            gsm: Math.round(Number(updates.gsm)),
-            specs: { ...current.specs, weight: `${Math.round(Number(updates.gsm))} GSM` },
-          }
-        : {}),
-      ...(updates.badge !== undefined ? { badge: updates.badge } : {}),
-      ...(updates.shortDescription ? { shortDescription: String(updates.shortDescription) } : {}),
-      ...(updates.featuredInHero !== undefined ? { featuredInHero: Boolean(updates.featuredInHero) } : {}),
-      ...(updates.isNewArrival !== undefined ? { isNewArrival: Boolean(updates.isNewArrival) } : {}),
-      ...(updates.isBestSeller !== undefined ? { isBestSeller: Boolean(updates.isBestSeller) } : {}),
-      ...(Array.isArray(updates.variants) && updates.variants.length > 0
-        ? { variants: updates.variants }
-        : {}),
-      ...(typeof updates.videoUrl === 'string' ? { videoUrl: updates.videoUrl.trim() || undefined } : {}),
-    };
+      const newProduct: HoodieProduct = {
+        ...draftProduct,
+        stock: getTotalProductStock(draftProduct),
+      };
 
-    store.products[index] = updated;
-    saveStore(store);
-    res.json({ product: updated });
-  });
-
-  app.delete('/api/products/:id', requireAdmin, (req, res) => {
-    const { id } = req.params;
-    const store = loadStore();
-    const nextProducts = store.products.filter((p) => p.id !== id);
-    if (nextProducts.length === store.products.length) {
-      res.status(404).json({ error: 'Hoodie not found.' });
-      return;
-    }
-    store.products = nextProducts;
-    saveStore(store);
-    res.json({ deletedId: id });
-  });
-
-  app.get('/api/orders', (_req, res) => {
-    const store = loadStore();
-    res.json({ orders: store.orders });
-  });
-
-  app.post('/api/orders', (req, res) => {
-    const { customer, items } = req.body || {};
-    if (!Array.isArray(items) || items.length === 0) {
-      res.status(400).json({ error: 'Your shopping bag is empty.' });
-      return;
-    }
-
-    const validation = validatePakistanCheckout(customer || {});
-    if (!validation.valid) {
-      res.status(400).json({ error: 'Invalid checkout details.', fieldErrors: validation.errors });
-      return;
-    }
-
-    const store = loadStore();
-    const settings = store.settings || DEFAULT_STORE_SETTINGS;
-
-    const methodEnabled =
-      (customer.paymentMethod === 'COD' && settings.enableCod) ||
-      (customer.paymentMethod === 'JazzCash' && settings.enableJazzCash) ||
-      (customer.paymentMethod === 'Easypaisa' && settings.enableEasypaisa);
-    if (!methodEnabled) {
-      res.status(400).json({ error: `${customer.paymentMethod} is currently disabled at checkout.` });
-      return;
-    }
-
-    const submittedCode = String(customer?.promoCode || '').trim().toUpperCase();
-    const promoApplied =
-      settings.promoActive &&
-      settings.promoCode &&
-      submittedCode === settings.promoCode.toUpperCase();
-    const discountPct = promoApplied ? settings.promoDiscountPct : 0;
-
-    const totals = calculateCartTotals(
-      items,
-      settings.freeShippingThresholdPkr,
-      settings.standardShippingPkr,
-      discountPct
-    );
-    const orderNumber = generateNextOrderNumber(store.orders);
-    const newOrder: OrderRecord = {
-      id: `ord-${Date.now().toString(36)}`,
-      orderNumber,
-      createdAt: new Date().toISOString(),
-      status: 'Pending',
-      customer,
-      items,
-      subtotalPkr: totals.subtotalPkr,
-      ...(totals.discountPkr > 0 ? { discountPkr: totals.discountPkr, promoCode: settings.promoCode } : {}),
-      shippingPkr: totals.shippingPkr,
-      totalPkr: totals.totalPkr,
-    };
-
-    // Decrement product stock cleanly
-    for (const item of items) {
-      const product = store.products.find((p) => p.id === item.productId);
-      if (product) {
-        product.stock = Math.max(0, product.stock - item.quantity);
-      }
-    }
-
-    store.orders = [newOrder, ...store.orders];
-    saveStore(store);
-    res.status(201).json({ order: newOrder, products: store.products });
-  });
-
-  app.patch('/api/orders/:id', requireAdmin, (req, res) => {
-    const { id } = req.params;
-    const { status } = req.body as { status?: OrderStatus };
-    const allowed: OrderStatus[] = ['Pending', 'Confirmed', 'Dispatched', 'Delivered'];
-    if (!status || !allowed.includes(status)) {
-      res.status(400).json({ error: 'Invalid order status.' });
-      return;
-    }
-
-    const store = loadStore();
-    const order = store.orders.find((o) => o.id === id);
-    if (!order) {
-      res.status(404).json({ error: 'Order not found.' });
-      return;
-    }
-
-    order.status = status;
-    saveStore(store);
-    res.json({ order });
-  });
-
-  app.post('/api/newsletter', (req, res) => {
-    const email = String(req.body?.email || '').trim().toLowerCase();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      res.status(400).json({ error: 'Enter a valid email address.' });
-      return;
-    }
-    const store = loadStore();
-    if (!store.subscribers.includes(email)) {
-      store.subscribers.push(email);
+      store.products = [newProduct, ...store.products];
       saveStore(store);
+      await upsertSupabaseProduct(newProduct, -store.products.length);
+      res.status(201).json({ product: newProduct });
+    } catch (err) {
+      next(err);
     }
-    res.status(201).json({ subscribed: true, email });
+  });
+
+  app.patch('/api/products/:id', requireAdmin, async (req, res, next) => {
+    try {
+      const id = String(req.params.id);
+      const updates = req.body as Partial<HoodieProduct>;
+      const store = await loadActiveStore();
+      const index = store.products.findIndex((p) => p.id === id);
+
+      if (index === -1) {
+        res.status(404).json({ error: 'Hoodie not found.' });
+        return;
+      }
+
+      const current = store.products[index];
+      const nextPrice =
+        updates.pricePkr !== undefined && Number(updates.pricePkr) > 0
+          ? Math.round(Number(updates.pricePkr))
+          : current.pricePkr;
+
+      let nextCompareAt = current.compareAtPkr;
+      if ('compareAtPkr' in updates) {
+        const candidate = Number(updates.compareAtPkr);
+        nextCompareAt =
+          Number.isFinite(candidate) && candidate > nextPrice ? Math.round(candidate) : undefined;
+      } else if (nextCompareAt && nextCompareAt <= nextPrice) {
+        nextCompareAt = undefined;
+      }
+
+      const nextImages = Array.isArray(updates.images)
+        ? dedupeMediaUrls([updates.primaryImageUrl, ...updates.images])
+        : current.images;
+      const nextPrimaryImage =
+        updates.primaryImageUrl !== undefined
+          ? updates.primaryImageUrl || nextImages?.[0]
+          : current.primaryImageUrl;
+
+      const nextVideos = Array.isArray(updates.videos)
+        ? dedupeMediaUrls(updates.videos)
+        : typeof updates.videoUrl === 'string'
+          ? dedupeMediaUrls([updates.videoUrl])
+          : current.videos;
+
+      const fallbackImg =
+        nextPrimaryImage || nextImages?.[0] || current.variants[0]?.imageUrl || INITIAL_HOODIES[0].variants[0].imageUrl;
+
+      const nextVariants =
+        Array.isArray(updates.variants) && updates.variants.length > 0
+          ? updates.variants.map((v, idx) => normalizeVariant(v, idx, fallbackImg))
+          : current.variants;
+
+      const nextDefaultVariantId =
+        updates.defaultVariantId !== undefined
+          ? nextVariants.some((v) => v.id === updates.defaultVariantId)
+            ? updates.defaultVariantId
+            : nextVariants[0]?.id
+          : current.defaultVariantId;
+
+      const updatedVariantSizes = dedupeSizes(
+        nextVariants.flatMap((v) =>
+          Array.isArray(v.sizeInventory) ? v.sizeInventory.map((s) => s.size) : []
+        )
+      );
+      const nextSizes =
+        updatedVariantSizes.length > 0
+          ? updatedVariantSizes
+          : Array.isArray(updates.sizes) && updates.sizes.length > 0
+            ? dedupeSizes(updates.sizes)
+            : current.sizes;
+
+      const draftUpdated: HoodieProduct = {
+        ...current,
+        ...(updates.name ? { name: String(updates.name).trim() } : {}),
+        ...(updates.category ? { category: updates.category } : {}),
+        ...(updates.collectionId && store.collections.some((c) => c.id === updates.collectionId)
+          ? { collectionId: updates.collectionId }
+          : {}),
+        pricePkr: nextPrice,
+        ...(nextCompareAt ? { compareAtPkr: nextCompareAt } : { compareAtPkr: undefined }),
+        ...(updates.stock !== undefined && Number(updates.stock) >= 0
+          ? { stock: Math.round(Number(updates.stock)) }
+          : {}),
+        sizes: nextSizes,
+        ...(updates.gsm !== undefined && Number(updates.gsm) > 0
+          ? {
+              gsm: Math.round(Number(updates.gsm)),
+              specs: { ...current.specs, weight: `${Math.round(Number(updates.gsm))} GSM` },
+            }
+          : {}),
+        ...(updates.badge !== undefined ? { badge: updates.badge } : {}),
+        ...(updates.shortDescription ? { shortDescription: String(updates.shortDescription) } : {}),
+        ...(updates.featuredInHero !== undefined ? { featuredInHero: Boolean(updates.featuredInHero) } : {}),
+        ...(updates.isNewArrival !== undefined ? { isNewArrival: Boolean(updates.isNewArrival) } : {}),
+        ...(updates.isBestSeller !== undefined ? { isBestSeller: Boolean(updates.isBestSeller) } : {}),
+        variants: nextVariants,
+        ...(nextDefaultVariantId ? { defaultVariantId: nextDefaultVariantId } : {}),
+        ...(nextImages ? { images: nextImages } : {}),
+        ...(nextPrimaryImage !== undefined ? { primaryImageUrl: nextPrimaryImage || undefined } : {}),
+        ...(nextVideos && nextVideos.length > 0
+          ? { videos: nextVideos, videoUrl: nextVideos[0] }
+          : typeof updates.videoUrl === 'string' && !updates.videoUrl.trim()
+            ? { videos: undefined, videoUrl: undefined }
+            : {}),
+      };
+
+      const updated: HoodieProduct = {
+        ...draftUpdated,
+        stock: getTotalProductStock(draftUpdated),
+      };
+
+      store.products[index] = updated;
+      saveStore(store);
+      await upsertSupabaseProduct(updated, index);
+      res.json({ product: updated });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.delete('/api/products/:id', requireAdmin, async (req, res, next) => {
+    try {
+      const id = String(req.params.id);
+      const store = await loadActiveStore();
+      const nextProducts = store.products.filter((p) => p.id !== id);
+      if (nextProducts.length === store.products.length) {
+        res.status(404).json({ error: 'Hoodie not found.' });
+        return;
+      }
+      store.products = nextProducts;
+      saveStore(store);
+      await deleteSupabaseProduct(id);
+      res.json({ deletedId: id });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/orders', requireAdmin, async (_req, res, next) => {
+    try {
+      const store = await loadActiveStore();
+      res.json({ orders: store.orders });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/orders/track', async (req, res, next) => {
+    try {
+      const rawQuery = String(req.query.q || '').trim();
+      const rawOrderId = String(req.query.orderId || '').trim();
+      const rawPhone = String(req.query.phone || '').trim();
+      const rawToken = String(req.query.token || '').trim();
+
+      const store = await loadActiveStore();
+
+      if (rawToken) {
+        const tokenOrder = store.orders.find(
+          (o) => o.trackingToken && safeEqualToken(o.trackingToken, rawToken)
+        );
+        if (!tokenOrder) {
+          res.json({ orders: [], verified: false });
+          return;
+        }
+        res.json({
+          orders: [sanitizeOrderForTracking(tokenOrder, { verified: true })],
+          verified: true,
+        });
+        return;
+      }
+
+      if (rawOrderId && rawPhone) {
+        const idLower = rawOrderId.toLowerCase();
+        const match = store.orders.find(
+          (o) =>
+            (o.orderNumber.toLowerCase() === idLower || o.id.toLowerCase() === idLower) &&
+            phonesMatch(rawPhone, o.customer?.phone || '')
+        );
+        if (!match) {
+          res.json({ orders: [], verified: false, verificationFailed: true });
+          return;
+        }
+        res.json({
+          orders: [sanitizeOrderForTracking(match, { verified: true })],
+          verified: true,
+        });
+        return;
+      }
+
+      if (rawQuery.length < 4) {
+        res.json({ orders: [] });
+        return;
+      }
+
+      const queryLower = rawQuery.toLowerCase();
+      const queryDigits = rawQuery.replace(/[^\d]/g, '');
+      const looksLikePhoneLookup =
+        queryDigits.length >= 7 && !/^zrv-/i.test(rawQuery) && !/^ord-/i.test(rawQuery);
+
+      if (looksLikePhoneLookup) {
+        // Privacy safeguard: phone number alone never exposes customer records without matching Order ID.
+        res.json({
+          orders: [],
+          requiresOrderIdVerification: true,
+        });
+        return;
+      }
+
+      const matchedOrder = store.orders.find(
+        (order) =>
+          order.orderNumber.toLowerCase() === queryLower ||
+          order.id.toLowerCase() === queryLower
+      );
+
+      if (!matchedOrder) {
+        res.json({ orders: [] });
+        return;
+      }
+
+      const verified = rawPhone
+        ? phonesMatch(rawPhone, matchedOrder.customer?.phone || '')
+        : false;
+
+      res.json({
+        orders: [sanitizeOrderForTracking(matchedOrder, { verified })],
+        verified,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/orders', async (req, res, next) => {
+    try {
+      const result = await withOrderLock(async () => {
+        const { customer, items } = req.body || {};
+        if (!Array.isArray(items) || items.length === 0) {
+          return { status: 400, body: { error: 'Your shopping bag is empty.' } };
+        }
+
+        const validation = validatePakistanCheckout(customer || {});
+        if (!validation.valid) {
+          return {
+            status: 400,
+            body: { error: 'Invalid checkout details.', fieldErrors: validation.errors },
+          };
+        }
+
+        const store = await loadActiveStore();
+        const settings = store.settings || DEFAULT_STORE_SETTINGS;
+
+        const methodEnabled =
+          (customer.paymentMethod === 'COD' && settings.enableCod) ||
+          (customer.paymentMethod === 'JazzCash' && settings.enableJazzCash) ||
+          (customer.paymentMethod === 'Easypaisa' && settings.enableEasypaisa);
+        if (!methodEnabled) {
+          return {
+            status: 400,
+            body: { error: `${customer.paymentMethod} is currently disabled at checkout.` },
+          };
+        }
+
+        const stockApplication = validateAndApplyOrderStock(store.products, items);
+        if (!stockApplication.ok) {
+          return { status: 400, body: { error: stockApplication.error } };
+        }
+
+        const submittedCode = String(customer?.promoCode || '').trim().toUpperCase();
+        const promoApplied =
+          settings.promoActive &&
+          settings.promoCode &&
+          submittedCode === settings.promoCode.toUpperCase();
+        const promoPct = promoApplied ? settings.promoDiscountPct : 0;
+
+        const totals = calculateCartTotals(
+          stockApplication.snapshotItems,
+          settings.freeShippingThresholdPkr,
+          settings.standardShippingPkr,
+          promoPct,
+          getThresholdDiscountOptions(settings)
+        );
+        const nowIso = new Date().toISOString();
+        const orderNumber = generateNextOrderNumber(store.orders);
+        const trackingToken = crypto.randomBytes(16).toString('hex');
+        const newOrder: OrderRecord = {
+          id: `ord-${Date.now().toString(36)}`,
+          orderNumber,
+          createdAt: nowIso,
+          status: 'Pending',
+          customer,
+          items: stockApplication.snapshotItems,
+          subtotalPkr: totals.subtotalPkr,
+          ...(totals.discountPkr > 0
+            ? {
+                discountPkr: totals.discountPkr,
+                discountPct: totals.discountPct,
+                discountType: totals.discountType,
+                discountedSubtotalPkr: totals.discountedSubtotalPkr,
+                ...(totals.discountType === 'threshold'
+                  ? { thresholdMinSubtotalPkr: totals.thresholdDiscountMinSubtotalPkr }
+                  : {}),
+                ...(totals.discountType === 'promo' ? { promoCode: settings.promoCode } : {}),
+              }
+            : { discountedSubtotalPkr: totals.discountedSubtotalPkr }),
+          shippingPkr: totals.shippingPkr,
+          totalPkr: totals.totalPkr,
+          trackingToken,
+          stockRestored: false,
+          statusHistory: [
+            {
+              status: 'Pending',
+              at: nowIso,
+              actor: 'customer',
+              note: 'Order placed via ZORVIQUE checkout',
+            },
+          ],
+        };
+
+        for (const updatedProd of stockApplication.updatedProducts) {
+          const idx = store.products.findIndex((p) => p.id === updatedProd.id);
+          if (idx !== -1) store.products[idx] = updatedProd;
+        }
+
+        store.orders = [newOrder, ...store.orders];
+        saveStore(store);
+        await insertSupabaseOrder(newOrder);
+        await Promise.all(
+          stockApplication.updatedProducts.map((p) =>
+            updateSupabaseProductStock(p.id, p.stock, p.variants)
+          )
+        );
+        return { status: 201, body: { order: newOrder, products: store.products } };
+      });
+
+      res.status(result.status).json(result.body);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Customer self-cancellation is disabled; only authorized admins can cancel orders via /api/orders/:id.
+  app.post('/api/orders/cancel', (req, res) => {
+    const verifiedAdmin = verifyAdminToken(req.headers.authorization);
+    if (!verifiedAdmin) {
+      res.status(403).json({
+        error: 'Online order cancellation is restricted to store administrators. Please contact support.',
+      });
+      return;
+    }
+    res.status(400).json({
+      error: 'Use PATCH /api/orders/:id with status="Cancelled" from the Admin Console.',
+    });
+  });
+
+  app.patch('/api/orders/:id', requireAdmin, async (req, res, next) => {
+    try {
+      const result = await withOrderLock(async () => {
+        const id = String(req.params.id);
+        const { status, cancellationReason } = req.body as {
+          status?: OrderStatus;
+          cancellationReason?: string;
+        };
+        const allowed: OrderStatus[] = [
+          'Pending',
+          'Confirmed',
+          'Dispatched',
+          'Delivered',
+          'Cancelled',
+        ];
+        if (!status || !allowed.includes(status)) {
+          return { status: 400, body: { error: 'Invalid order status.' } };
+        }
+
+        const store = await loadActiveStore();
+        const order = store.orders.find((o) => o.id === id);
+        if (!order) {
+          return { status: 404, body: { error: 'Order not found.' } };
+        }
+
+        if (order.status === 'Cancelled' && status !== 'Cancelled') {
+          return {
+            status: 400,
+            body: { error: 'Cancelled orders cannot be reopened once inventory is restored.' },
+          };
+        }
+
+        const nowIso = new Date().toISOString();
+        let restoredProducts: HoodieProduct[] = [];
+
+        if (status === 'Cancelled' && order.status !== 'Cancelled') {
+          const restoration = restoreOrderStockOnce(store.products, order);
+          if (restoration.restored) {
+            restoredProducts = restoration.updatedProducts;
+            for (const updatedProd of restoredProducts) {
+              const idx = store.products.findIndex((p) => p.id === updatedProd.id);
+              if (idx !== -1) store.products[idx] = updatedProd;
+            }
+          }
+          order.cancelledAt = nowIso;
+          order.cancelledBy = 'admin';
+          order.cancellationReason =
+            String(cancellationReason || '').trim().slice(0, 240) || 'Cancelled by store admin';
+          order.stockRestored = true;
+        }
+
+        order.status = status;
+        const history: OrderStatusHistoryEntry[] = Array.isArray(order.statusHistory)
+          ? [...order.statusHistory]
+          : [];
+        history.push({
+          status,
+          at: nowIso,
+          actor: 'admin',
+          ...(status === 'Cancelled' && order.cancellationReason
+            ? { note: order.cancellationReason }
+            : {}),
+        });
+        order.statusHistory = history;
+
+        saveStore(store);
+        await updateSupabaseOrder(order);
+        if (restoredProducts.length > 0) {
+          await Promise.all(
+            restoredProducts.map((p) => updateSupabaseProductStock(p.id, p.stock, p.variants))
+          );
+        }
+
+        return { status: 200, body: { order, products: store.products } };
+      });
+
+      res.status(result.status).json(result.body);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // =========================================================================
+  // Authenticated Customer Accounts & Cross-Session Wishlist API
+  // =========================================================================
+  app.get('/api/customer/auth/me', async (req, res, next) => {
+    try {
+      const sessionCustomer = getAuthenticatedCustomer(req);
+      if (!sessionCustomer) {
+        res.json({ customer: null });
+        return;
+      }
+      const store = await loadActiveStore();
+      const customerRecord = (store.customers || []).find((c) => c.id === sessionCustomer.id);
+      if (!customerRecord) {
+        clearCustomerSessionCookie(req, res);
+        res.json({ customer: null });
+        return;
+      }
+      res.json({
+        customer: {
+          id: customerRecord.id,
+          email: customerRecord.email,
+          fullName: customerRecord.fullName,
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/customer/auth/register', async (req, res, next) => {
+    try {
+      const result = await withOrderLock(async () => {
+        const fullName = String(req.body?.fullName || '').trim().slice(0, 80);
+        const email = String(req.body?.email || '').trim().toLowerCase().slice(0, 140);
+        const password = String(req.body?.password || '');
+
+        if (fullName.length < 2) {
+          return { status: 400, body: { error: 'Enter your full name (at least 2 characters).' } };
+        }
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+          return { status: 400, body: { error: 'Enter a valid email address.' } };
+        }
+        if (password.length < 8) {
+          return { status: 400, body: { error: 'Password must be at least 8 characters long.' } };
+        }
+
+        const store = await loadActiveStore();
+        const customers = store.customers || [];
+        if (customers.some((c) => c.email.toLowerCase() === email)) {
+          return {
+            status: 409,
+            body: { error: 'An account with this email already exists. Please sign in.' },
+          };
+        }
+
+        const { salt, passwordHash } = hashPasswordScrypt(password);
+        const customerRecord: CustomerAccountRecord = {
+          id: `cust-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`,
+          email,
+          fullName,
+          salt,
+          passwordHash,
+          createdAt: new Date().toISOString(),
+        };
+
+        store.customers = [...customers, customerRecord];
+        store.wishlists = store.wishlists || {};
+        store.wishlists[customerRecord.id] = store.wishlists[customerRecord.id] || [];
+        saveStore(store);
+        await upsertSupabaseCustomer(customerRecord);
+
+        const publicUser: CustomerUser = {
+          id: customerRecord.id,
+          email: customerRecord.email,
+          fullName: customerRecord.fullName,
+        };
+        setCustomerSessionCookie(req, res, publicUser);
+        return {
+          status: 201,
+          body: { customer: publicUser, wishlist: store.wishlists[customerRecord.id] },
+        };
+      });
+
+      res.status(result.status).json(result.body);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/customer/auth/login', async (req, res, next) => {
+    try {
+      const email = String(req.body?.email || '').trim().toLowerCase();
+      const password = String(req.body?.password || '');
+
+      if (!email || !password) {
+        res.status(401).json({ error: 'Invalid email or password.' });
+        return;
+      }
+
+      const store = await loadActiveStore();
+      const customerRecord = (store.customers || []).find(
+        (c) => c.email.toLowerCase() === email
+      );
+      if (!customerRecord) {
+        res.status(401).json({ error: 'Invalid email or password.' });
+        return;
+      }
+
+      const { passwordHash } = hashPasswordScrypt(password, customerRecord.salt);
+      if (!safeEqualHex(passwordHash, customerRecord.passwordHash)) {
+        res.status(401).json({ error: 'Invalid email or password.' });
+        return;
+      }
+
+      const publicUser: CustomerUser = {
+        id: customerRecord.id,
+        email: customerRecord.email,
+        fullName: customerRecord.fullName,
+      };
+      setCustomerSessionCookie(req, res, publicUser);
+      const validIds = new Set(store.products.map((p) => p.id));
+      const wishlist = ((store.wishlists || {})[customerRecord.id] || []).filter((w) =>
+        validIds.has(w.productId)
+      );
+      res.json({ customer: publicUser, wishlist });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/customer/auth/logout', (req, res) => {
+    if (!requireCsrfHeader(req, res)) return;
+    clearCustomerSessionCookie(req, res);
+    res.json({ ok: true });
+  });
+
+  app.get('/api/wishlist', async (req, res, next) => {
+    try {
+      const sessionCustomer = getAuthenticatedCustomer(req);
+      if (!sessionCustomer) {
+        res.status(401).json({ error: 'Please sign in to view your Wishlist.' });
+        return;
+      }
+      const store = await loadActiveStore();
+      const exists = (store.customers || []).some((c) => c.id === sessionCustomer.id);
+      if (!exists) {
+        clearCustomerSessionCookie(req, res);
+        res.status(401).json({ error: 'Please sign in to view your Wishlist.' });
+        return;
+      }
+      const validIds = new Set(store.products.map((p) => p.id));
+      const items = ((store.wishlists || {})[sessionCustomer.id] || []).filter((w) =>
+        validIds.has(w.productId)
+      );
+      res.json({ wishlist: items });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/wishlist', async (req, res, next) => {
+    try {
+      if (!requireCsrfHeader(req, res)) return;
+      const sessionCustomer = getAuthenticatedCustomer(req);
+      if (!sessionCustomer) {
+        res.status(401).json({ error: 'Please sign in to save hoodies to your Wishlist.' });
+        return;
+      }
+
+      const result = await withOrderLock(async () => {
+        const productId = String(req.body?.productId || '').trim();
+        const variantId = String(req.body?.variantId || '').trim();
+        const rawSize = req.body?.size ? normalizeSizeLabel(String(req.body.size)) : '';
+
+        if (!productId) {
+          return { status: 400, body: { error: 'Product ID is required.' } };
+        }
+
+        const store = await loadActiveStore();
+        const customerExists = (store.customers || []).some((c) => c.id === sessionCustomer.id);
+        if (!customerExists) {
+          clearCustomerSessionCookie(req, res);
+          return { status: 401, body: { error: 'Please sign in to save hoodies to your Wishlist.' } };
+        }
+
+        const product = store.products.find((p) => p.id === productId);
+        if (!product) {
+          return { status: 404, body: { error: 'Product not found.' } };
+        }
+
+        const safeVariantId =
+          variantId && product.variants.some((v) => v.id === variantId)
+            ? variantId
+            : product.defaultVariantId || product.variants[0]?.id;
+
+        store.wishlists = store.wishlists || {};
+        const currentList = store.wishlists[sessionCustomer.id] || [];
+        const existingIdx = currentList.findIndex((w) => w.productId === productId);
+        const nowIso = new Date().toISOString();
+
+        const entry: WishlistItem = {
+          id:
+            existingIdx >= 0
+              ? currentList[existingIdx].id
+              : `wish-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`,
+          productId,
+          ...(safeVariantId ? { variantId: safeVariantId } : {}),
+          ...(rawSize ? { size: rawSize } : {}),
+          addedAt: existingIdx >= 0 ? currentList[existingIdx].addedAt : nowIso,
+        };
+
+        const nextList =
+          existingIdx >= 0
+            ? currentList.map((w, idx) => (idx === existingIdx ? entry : w))
+            : [entry, ...currentList];
+
+        store.wishlists[sessionCustomer.id] = nextList;
+        saveStore(store);
+        await upsertSupabaseWishlistItem(sessionCustomer.id, entry);
+
+        const validIds = new Set(store.products.map((p) => p.id));
+        return {
+          status: 201,
+          body: { wishlist: nextList.filter((w) => validIds.has(w.productId)) },
+        };
+      });
+
+      res.status(result.status).json(result.body);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.delete('/api/wishlist/:productId', async (req, res, next) => {
+    try {
+      if (!requireCsrfHeader(req, res)) return;
+      const sessionCustomer = getAuthenticatedCustomer(req);
+      if (!sessionCustomer) {
+        res.status(401).json({ error: 'Please sign in to manage your Wishlist.' });
+        return;
+      }
+
+      const result = await withOrderLock(async () => {
+        const productId = String(req.params.productId || '').trim();
+        const store = await loadActiveStore();
+        const customerExists = (store.customers || []).some((c) => c.id === sessionCustomer.id);
+        if (!customerExists) {
+          clearCustomerSessionCookie(req, res);
+          return { status: 401, body: { error: 'Please sign in to manage your Wishlist.' } };
+        }
+
+        store.wishlists = store.wishlists || {};
+        const currentList = store.wishlists[sessionCustomer.id] || [];
+        const nextList = currentList.filter((w) => w.productId !== productId);
+        store.wishlists[sessionCustomer.id] = nextList;
+        saveStore(store);
+        await deleteSupabaseWishlistItem(sessionCustomer.id, productId);
+
+        const validIds = new Set(store.products.map((p) => p.id));
+        return {
+          status: 200,
+          body: { wishlist: nextList.filter((w) => validIds.has(w.productId)) },
+        };
+      });
+
+      res.status(result.status).json(result.body);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // =========================================================================
+  // Verified Order Product Reviews & Admin Moderation API
+  // =========================================================================
+  app.get('/api/reviews', async (req, res, next) => {
+    try {
+      const productId = String(req.query.productId || '').trim();
+      const store = await loadActiveStore();
+      const approved = (store.reviews || []).filter(
+        (r) => r.status === 'approved' && (!productId || r.productId === productId)
+      );
+      res.json({ reviews: approved });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/reviews', async (req, res, next) => {
+    try {
+      const result = await withOrderLock(async () => {
+        const orderId = String(req.body?.orderId || '').trim();
+        const orderNumber = String(req.body?.orderNumber || '').trim();
+        const trackingToken = String(req.body?.trackingToken || '').trim();
+        const phone = String(req.body?.phone || '').trim();
+        const productId = String(req.body?.productId || '').trim();
+        const rating = Number(req.body?.rating);
+        const comment = String(req.body?.comment || '').trim();
+        const rawName = String(req.body?.customerName || '').trim();
+
+        const validation = validateProductReviewInput({
+          rating,
+          comment,
+          customerName: rawName,
+          productId,
+        });
+        if (!validation.valid) {
+          const firstMsg =
+            validation.errors.rating ||
+            validation.errors.comment ||
+            validation.errors.customerName ||
+            validation.errors.productId ||
+            'Invalid review submission.';
+          return { status: 400, body: { error: firstMsg, fieldErrors: validation.errors } };
+        }
+
+        if (!orderId && !orderNumber) {
+          return { status: 400, body: { error: 'Order reference is required to submit a review.' } };
+        }
+
+        const store = await loadActiveStore();
+        const order = store.orders.find((o) => {
+          if (orderId && o.id === orderId) return true;
+          if (orderNumber && o.orderNumber.toLowerCase() === orderNumber.toLowerCase()) return true;
+          return false;
+        });
+
+        if (!order) {
+          return { status: 404, body: { error: 'Order could not be found.' } };
+        }
+
+        const authorizedByToken = Boolean(
+          trackingToken && order.trackingToken && safeEqualToken(trackingToken, order.trackingToken)
+        );
+        const authorizedByPhone = Boolean(
+          phone && order.customer?.phone && phonesMatch(phone, order.customer.phone)
+        );
+        if (!authorizedByToken && !authorizedByPhone) {
+          return {
+            status: 403,
+            body: { error: 'Order verification failed. Reviews are restricted to verified buyers.' },
+          };
+        }
+
+        if (order.status === 'Cancelled') {
+          return { status: 400, body: { error: 'Cancelled orders cannot be reviewed.' } };
+        }
+
+        const purchasedItem = order.items.find((item) => item.productId === productId);
+        if (!purchasedItem) {
+          return { status: 400, body: { error: 'Selected product does not belong to this order.' } };
+        }
+
+        const reviews = store.reviews || [];
+        const duplicate = reviews.some(
+          (r) => r.orderId === order.id && r.productId === productId
+        );
+        if (duplicate) {
+          return {
+            status: 409,
+            body: {
+              error: `You have already submitted a review for The ${purchasedItem.productName} on order ${order.orderNumber}.`,
+            },
+          };
+        }
+
+        const nowIso = new Date().toISOString();
+        const review: ProductReview = {
+          id: `rev-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`,
+          orderId: order.id,
+          orderNumber: order.orderNumber,
+          productId: purchasedItem.productId,
+          productName: purchasedItem.productName,
+          ...(purchasedItem.variantId ? { variantId: purchasedItem.variantId } : {}),
+          ...(purchasedItem.colorName ? { colorName: purchasedItem.colorName } : {}),
+          ...(purchasedItem.size ? { size: purchasedItem.size } : {}),
+          customerName: (rawName || order.customer?.fullName || 'Verified Customer').slice(0, 60),
+          rating: Math.max(1, Math.min(5, Math.round(rating))),
+          comment: comment.slice(0, 1000),
+          status: 'pending',
+          createdAt: nowIso,
+        };
+
+        store.reviews = [review, ...reviews];
+        saveStore(store);
+        await upsertSupabaseReview(review);
+
+        return { status: 201, body: { review } };
+      });
+
+      res.status(result.status).json(result.body);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/admin/reviews', requireAdmin, async (_req, res, next) => {
+    try {
+      const store = await loadActiveStore();
+      res.json({ reviews: store.reviews || [] });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.patch('/api/admin/reviews/:id', requireAdmin, async (req, res, next) => {
+    try {
+      const id = String(req.params.id || '').trim();
+      const status = String(req.body?.status || '').trim() as ReviewStatus;
+      if (!['pending', 'approved', 'rejected'].includes(status)) {
+        res.status(400).json({ error: 'Invalid review moderation status.' });
+        return;
+      }
+
+      const store = await loadActiveStore();
+      const reviews = store.reviews || [];
+      const idx = reviews.findIndex((r) => r.id === id);
+      if (idx === -1) {
+        res.status(404).json({ error: 'Review not found.' });
+        return;
+      }
+
+      const updated: ProductReview = {
+        ...reviews[idx],
+        status,
+        moderatedAt: new Date().toISOString(),
+      };
+      reviews[idx] = updated;
+      store.reviews = reviews;
+      saveStore(store);
+      await upsertSupabaseReview(updated);
+      res.json({ review: updated });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.delete('/api/admin/reviews/:id', requireAdmin, async (req, res, next) => {
+    try {
+      const id = String(req.params.id || '').trim();
+      const store = await loadActiveStore();
+      const reviews = store.reviews || [];
+      const nextReviews = reviews.filter((r) => r.id !== id);
+      if (nextReviews.length === reviews.length) {
+        res.status(404).json({ error: 'Review not found.' });
+        return;
+      }
+      store.reviews = nextReviews;
+      saveStore(store);
+      await deleteSupabaseReview(id);
+      res.json({ deletedId: id });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/newsletter', async (req, res, next) => {
+    try {
+      const email = String(req.body?.email || '').trim().toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        res.status(400).json({ error: 'Enter a valid email address.' });
+        return;
+      }
+      const store = await loadActiveStore();
+      if (!store.subscribers.includes(email)) {
+        store.subscribers.push(email);
+        saveStore(store);
+      }
+      await addSupabaseSubscriber(email);
+      res.status(201).json({ subscribed: true, email });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    console.error('[Server Error]', err);
+    if (!res.headersSent) {
+      res.status(500).json({ error: 'Internal server error.' });
+    }
   });
 
   if (process.env.NODE_ENV !== 'production') {
+    process.env.DISABLE_HMR = process.env.DISABLE_HMR || 'true';
+    app.get('/@vite/client', (_req, res) => {
+      res.type('application/javascript').send(`
+const sheetsMap = new Map();
+export function updateStyle(id, content) {
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement('style');
+    style.setAttribute('type', 'text/css');
+    style.setAttribute('data-vite-dev-id', id);
+    style.textContent = content;
+    document.head.appendChild(style);
+  } else {
+    style.textContent = content;
+  }
+  sheetsMap.set(id, style);
+}
+export function removeStyle(id) {
+  const style = sheetsMap.get(id);
+  if (style) {
+    style.remove();
+    sheetsMap.delete(id);
+  }
+}
+export function injectQuery(url) {
+  return url;
+}
+export function createHotContext() {
+  return {
+    data: {},
+    accept() {},
+    acceptExports() {},
+    dispose() {},
+    prune() {},
+    decline() {},
+    invalidate() {},
+    on() {},
+    off() {},
+    send() {},
+  };
+}
+export class ErrorOverlay {}
+`);
+    });
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
     });
     app.use(vite.middlewares);

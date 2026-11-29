@@ -7,12 +7,16 @@ import { ProductCard } from './ProductCard';
 interface NewArrivalsSectionProps {
   hoodies: HoodieProduct[];
   settings?: StoreSettings;
+  wishlistIds?: Set<string>;
+  onToggleWishlist?: (product: HoodieProduct) => void;
   onSelectProduct: (product: HoodieProduct) => void;
 }
 
 export const NewArrivalsSection: React.FC<NewArrivalsSectionProps> = ({
   hoodies,
   settings = DEFAULT_STORE_SETTINGS,
+  wishlistIds,
+  onToggleWishlist,
   onSelectProduct,
 }) => {
   const newArrivals = hoodies.filter((h) => h.isNewArrival);
@@ -52,6 +56,8 @@ export const NewArrivalsSection: React.FC<NewArrivalsSectionProps> = ({
             <ProductCard
               key={product.id}
               product={product}
+              wishlisted={wishlistIds?.has(product.id) ?? false}
+              onToggleWishlist={onToggleWishlist}
               onSelect={onSelectProduct}
             />
           ))}

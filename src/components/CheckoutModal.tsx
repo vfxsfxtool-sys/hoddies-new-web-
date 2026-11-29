@@ -1,19 +1,28 @@
 import React, { useEffect, useState } from 'react';
-import { Check, CheckCircle2, Copy, MessageCircle, Truck, X } from 'lucide-react';
+import { Ban, Check, CheckCircle2, Copy, MessageCircle, Truck, X } from 'lucide-react';
 import { DEFAULT_STORE_SETTINGS, PAKISTAN_CITIES } from '../lib/catalog';
 import {
   calculateCartTotals,
+  canCancelOrder,
   formatPKR,
   validatePakistanCheckout,
 } from '../lib/commerce';
-import { CartItem, CheckoutFormInput, OrderRecord, PaymentMethod, StoreSettings } from '../lib/types';
+import {
+  CartItem,
+  CheckoutFormInput,
+  HoodieProduct,
+  OrderRecord,
+  PaymentMethod,
+  StoreSettings,
+} from '../lib/types';
 
 interface CheckoutModalProps {
   open: boolean;
   items: CartItem[];
   settings?: StoreSettings;
   onClose: () => void;
-  onOrderPlaced: (order: OrderRecord) => void;
+  onOrderPlaced: (order: OrderRecord, updatedProducts?: HoodieProduct[]) => void;
+  onOrderCancelled?: (updatedProducts?: HoodieProduct[]) => void;
 }
 
 const INITIAL_FORM: CheckoutFormInput = {
@@ -34,6 +43,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   settings = DEFAULT_STORE_SETTINGS,
   onClose,
   onOrderPlaced,
+  onOrderCancelled,
 }) => {
   const paymentAccountNumber = settings.paymentAccountNumber || '03084540977';
   const paymentAccountHolder = settings.paymentAccountHolder || 'MUHAMMAD IQBAL';
@@ -74,6 +84,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [confirmedOrder, setConfirmedOrder] = useState<OrderRecord | null>(null);
   const [copiedAccount, setCopiedAccount] = useState(false);
+  const [cancelConfirmOpen, setCancelConfirmOpen] = useState(false);
+  const [cancelReason, setCancelReason] = useState('');
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelError, setCancelError] = useState<string | null>(null);
 
   const activePromoMatched =
     settings.promoActive &&
@@ -100,6 +114,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       setErrors({});
       setSubmitError(null);
       setCopiedAccount(false);
+      setCancelConfirmOpen(false);
+      setCancelReason('');
+      setCancelError(null);
+      setCancelling(false);
     }
   }, [open]);
 
@@ -160,11 +178,43 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       }
       setConfirmedOrder(data.order);
       setForm(INITIAL_FORM);
-      onOrderPlaced(data.order);
+      onOrderPlaced(data.order, data.products);
     } catch {
       setSubmitError('Network error while submitting your order. Please try again.');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleConfirmCancellation = async () => {
+    if (!confirmedOrder || cancelling) return;
+    setCancelError(null);
+    setCancelling(true);
+    try {
+      const res = await fetch('/api/orders/cancel', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          orderId: confirmedOrder.id,
+          orderNumber: confirmedOrder.orderNumber,
+          trackingToken: confirmedOrder.trackingToken,
+          phone: confirmedOrder.customer?.phone,
+          reason: cancelReason.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setCancelError(data.error || 'Could not cancel this order.');
+        return;
+      }
+      setConfirmedOrder(data.order);
+      setCancelConfirmOpen(false);
+      setCancelReason('');
+      onOrderCancelled?.(data.products);
+    } catch {
+      setCancelError('Network error while cancelling order. Please try again.');
+    } finally {
+      setCancelling(false);
     }
   };
 
@@ -173,7 +223,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="checkout-heading"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-3 sm:p-6 overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-black/50 backdrop-blur-xs p-3 sm:p-6 overflow-y-auto"
     >
       <div className="relative w-full max-w-4xl bg-[#F7F7F5] rounded-3xl border border-[#DCDCD5] shadow-2xl overflow-hidden my-auto">
         <button
@@ -187,28 +237,50 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
         {confirmedOrder ? (
           <div className="p-8 md:p-12 max-w-2xl mx-auto text-center space-y-6">
-            <div className="w-14 h-14 rounded-full bg-[#111111] text-[#F7F7F5] inline-flex items-center justify-center mx-auto">
-              <CheckCircle2 className="w-7 h-7" />
+            <div
+              className={`w-14 h-14 rounded-full inline-flex items-center justify-center mx-auto ${
+                confirmedOrder.status === 'Cancelled'
+                  ? 'bg-[#3B1816] text-[#FCA5A5]'
+                  : 'bg-[#111111] text-[#F7F7F5]'
+              }`}
+            >
+              {confirmedOrder.status === 'Cancelled' ? (
+                <Ban className="w-7 h-7" />
+              ) : (
+                <CheckCircle2 className="w-7 h-7" />
+              )}
             </div>
             <div>
               <p className="font-mono text-[12px] uppercase tracking-wider text-[#6E6E68]">
-                Order Confirmed · {confirmedOrder.orderNumber}
+                {confirmedOrder.status === 'Cancelled' ? 'Order Cancelled' : 'Order Confirmed'} ·{' '}
+                {confirmedOrder.orderNumber}
               </p>
               <h2
                 id="checkout-heading"
                 className="font-display text-3xl font-bold text-[#111111] mt-2"
               >
-                Thank you, {confirmedOrder.customer.fullName}
+                {confirmedOrder.status === 'Cancelled'
+                  ? `Order ${confirmedOrder.orderNumber} Cancelled`
+                  : `Thank you, ${confirmedOrder.customer.fullName}`}
               </h2>
               <p className="text-[14px] text-[#52524E] mt-2">
-                Your ZORVIQUE order is queued for dispatch to{' '}
-                <strong>{confirmedOrder.customer.city}</strong> via{' '}
-                <strong>{confirmedOrder.customer.paymentMethod}</strong>.
+                {confirmedOrder.status === 'Cancelled' ? (
+                  <span>
+                    This order has been cancelled and reserved stock has been restored.
+                  </span>
+                ) : (
+                  <>
+                    Your ZORVIQUE order is queued for dispatch to{' '}
+                    <strong>{confirmedOrder.customer.city}</strong> via{' '}
+                    <strong>{confirmedOrder.customer.paymentMethod}</strong>.
+                  </>
+                )}
               </p>
             </div>
 
-            {(confirmedOrder.customer.paymentMethod === 'JazzCash' ||
-              confirmedOrder.customer.paymentMethod === 'Easypaisa') && (
+            {confirmedOrder.status !== 'Cancelled' &&
+              (confirmedOrder.customer.paymentMethod === 'JazzCash' ||
+                confirmedOrder.customer.paymentMethod === 'Easypaisa') && (
               <div className="bg-[#FFFFFF] rounded-2xl border border-[#111111]/15 p-5 text-left space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
@@ -245,7 +317,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               <div className="flex justify-between text-[13px] pb-3 border-b border-[#E5E5DF]">
                 <span className="text-[#6E6E68]">Order Reference</span>
                 <span className="font-mono font-semibold text-[#111111]">
-                  {confirmedOrder.orderNumber}
+                  {confirmedOrder.orderNumber} · {confirmedOrder.status}
                 </span>
               </div>
               {confirmedOrder.items.map((item) => (
@@ -266,13 +338,68 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-7 py-3 text-[13px] font-semibold bg-[#111111] text-[#F7F7F5] rounded-full hover:bg-[#2A2A27]"
-            >
-              Continue Shopping
-            </button>
+            {cancelConfirmOpen && canCancelOrder(confirmedOrder.status) && (
+              <div className="bg-[#FDF2EF] border border-[#E84A27]/40 rounded-2xl p-5 text-left space-y-3">
+                <p className="text-[14px] font-semibold text-[#111111]">
+                  Cancel Order {confirmedOrder.orderNumber}?
+                </p>
+                <p className="text-[12px] text-[#52524E]">
+                  Your reserved hoodie stock will be released immediately. This cannot be undone.
+                </p>
+                {cancelError && (
+                  <p role="alert" className="text-[12px] text-[#9E2B12] font-medium">
+                    {cancelError}
+                  </p>
+                )}
+                <input
+                  type="text"
+                  value={cancelReason}
+                  onChange={(e) => setCancelReason(e.target.value)}
+                  placeholder="Optional reason (e.g. ordered wrong size)"
+                  className="w-full px-3.5 py-2 text-[13px] bg-[#FFFFFF] border border-[#DCDCD5] rounded-xl text-[#111111] focus:outline-none focus:border-[#111111]"
+                />
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={cancelling}
+                    onClick={() => {
+                      setCancelConfirmOpen(false);
+                      setCancelError(null);
+                    }}
+                    className="px-4 py-2 text-[12px] font-medium text-[#111111] bg-[#FFFFFF] border border-[#DCDCD5] rounded-full hover:bg-[#EFEFEA]"
+                  >
+                    Keep Order
+                  </button>
+                  <button
+                    type="button"
+                    disabled={cancelling}
+                    onClick={() => void handleConfirmCancellation()}
+                    className="px-5 py-2 text-[12px] font-semibold text-[#FFFFFF] bg-[#9E2B12] rounded-full hover:bg-[#7D210E] disabled:opacity-60"
+                  >
+                    {cancelling ? 'Cancelling...' : 'Confirm Cancellation'}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-center gap-3">
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-7 py-3 text-[13px] font-semibold bg-[#111111] text-[#F7F7F5] rounded-full hover:bg-[#2A2A27]"
+              >
+                Continue Shopping
+              </button>
+              {canCancelOrder(confirmedOrder.status) && !cancelConfirmOpen && (
+                <button
+                  type="button"
+                  onClick={() => setCancelConfirmOpen(true)}
+                  className="px-6 py-3 text-[13px] font-semibold text-[#9E2B12] bg-[#FFFFFF] border border-[#E84A27]/40 rounded-full hover:bg-[#FDF2EF] transition-colors"
+                >
+                  Cancel Order
+                </button>
+              )}
+            </div>
           </div>
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-12">

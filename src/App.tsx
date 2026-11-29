@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AccountAndAdminView } from './components/AccountAndAdminView';
 import { AdminPortalView } from './components/AdminPortalView';
 import { BestSellersAndAtelierSection } from './components/BestSellersAndAtelierSection';
@@ -8,6 +8,7 @@ import { CatalogPage } from './components/CatalogPage';
 import { CheckoutModal } from './components/CheckoutModal';
 import { CollectionsCampaignSection } from './components/CollectionsCampaignSection';
 import { CraftBreakdownSection } from './components/CraftBreakdownSection';
+import { CustomerAuthModal } from './components/CustomerAuthModal';
 import { Footer } from './components/Footer';
 import { HeroSection } from './components/HeroSection';
 import { ActivePage, Navbar } from './components/Navbar';
@@ -20,10 +21,13 @@ import {
   DEFAULT_STORE_SETTINGS,
   INITIAL_COLLECTIONS,
   INITIAL_HOODIES,
-  INITIAL_ORDERS,
 } from './lib/catalog';
 import {
   calculateCartTotals,
+  getEffectiveVariantPricing,
+  getVariantImages,
+  getVariantSizeStock,
+  getVariantSku,
   normalizeCollections,
   normalizeProducts,
   normalizeStoreSettings,
@@ -31,6 +35,7 @@ import {
 } from './lib/commerce';
 import {
   CartItem,
+  CustomerUser,
   HeroCollection,
   HoodieCategory,
   HoodieProduct,
@@ -38,6 +43,7 @@ import {
   OrderRecord,
   OrderStatus,
   StoreSettings,
+  WishlistItem,
 } from './lib/types';
 
 const CART_STORAGE_KEY = 'zorvique_bag_v1';
@@ -53,7 +59,7 @@ export default function App() {
 
   const [hoodies, setHoodies] = useState<HoodieProduct[]>(INITIAL_HOODIES);
   const [collections, setCollections] = useState<HeroCollection[]>(INITIAL_COLLECTIONS);
-  const [orders, setOrders] = useState<OrderRecord[]>(INITIAL_ORDERS);
+  const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [subscribers, setSubscribers] = useState<string[]>([]);
   const [storeSettings, setStoreSettings] = useState<StoreSettings>(() =>
     normalizeStoreSettings(undefined, DEFAULT_STORE_SETTINGS)
@@ -69,6 +75,15 @@ export default function App() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [sizeGuideOpen, setSizeGuideOpen] = useState(false);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
+
+  const [customerUser, setCustomerUser] = useState<CustomerUser | null>(null);
+  const [wishlist, setWishlist] = useState<WishlistItem[]>([]);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [pendingWishlistTarget, setPendingWishlistTarget] = useState<{
+    product: HoodieProduct;
+    variantId?: string;
+    size?: HoodieSize;
+  } | null>(null);
 
   const [cart, setCart] = useState<CartItem[]>(() => {
     try {
@@ -99,12 +114,11 @@ export default function App() {
       const results = await Promise.allSettled([
         fetch('/api/products', { signal }),
         fetch('/api/collections', { signal }),
-        fetch('/api/orders', { signal }),
         fetch('/api/settings', { signal }),
       ]);
       if (signal?.aborted) return;
 
-      const [prodResult, colResult, ordResult, setResult] = results;
+      const [prodResult, colResult, setResult] = results;
 
       if (prodResult.status === 'fulfilled' && prodResult.value.ok) {
         const prodJson = await prodResult.value.json();
@@ -118,12 +132,6 @@ export default function App() {
           setCollections(normalizeCollections(colJson.collections, INITIAL_COLLECTIONS));
         }
       }
-      if (ordResult.status === 'fulfilled' && ordResult.value.ok) {
-        const ordJson = await ordResult.value.json();
-        if (!signal?.aborted && Array.isArray(ordJson.orders)) {
-          setOrders(ordJson.orders);
-        }
-      }
       if (setResult.status === 'fulfilled' && setResult.value.ok) {
         const setJson = await setResult.value.json();
         if (!signal?.aborted && setJson.settings) {
@@ -133,12 +141,24 @@ export default function App() {
         }
       }
       if (adminToken && !signal?.aborted) {
-        const subRes = await fetch('/api/admin/subscribers', {
-          headers: { Authorization: `Bearer ${adminToken}` },
-          signal,
-        });
-        if (subRes.ok && !signal?.aborted) {
-          const subJson = await subRes.json();
+        const [ordRes, subRes] = await Promise.allSettled([
+          fetch('/api/orders', {
+            headers: { Authorization: `Bearer ${adminToken}` },
+            signal,
+          }),
+          fetch('/api/admin/subscribers', {
+            headers: { Authorization: `Bearer ${adminToken}` },
+            signal,
+          }),
+        ]);
+        if (ordRes.status === 'fulfilled' && ordRes.value.ok && !signal?.aborted) {
+          const ordJson = await ordRes.value.json();
+          if (Array.isArray(ordJson.orders)) {
+            setOrders(ordJson.orders);
+          }
+        }
+        if (subRes.status === 'fulfilled' && subRes.value.ok && !signal?.aborted) {
+          const subJson = await subRes.value.json();
           if (Array.isArray(subJson.subscribers)) {
             setSubscribers(subJson.subscribers);
           }
@@ -154,6 +174,138 @@ export default function App() {
     void refreshFromServer(controller.signal);
     return () => controller.abort();
   }, [refreshFromServer]);
+
+  const loadCustomerWishlist = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const meRes = await fetch('/api/customer/auth/me', {
+        credentials: 'include',
+        signal,
+      });
+      if (!meRes.ok || signal?.aborted) return;
+      const meData = await meRes.json();
+      if (!meData?.customer) {
+        setCustomerUser(null);
+        setWishlist([]);
+        return;
+      }
+      setCustomerUser(meData.customer as CustomerUser);
+      const wishRes = await fetch('/api/wishlist', {
+        credentials: 'include',
+        signal,
+      });
+      if (wishRes.ok && !signal?.aborted) {
+        const wishData = await wishRes.json();
+        setWishlist(Array.isArray(wishData.wishlist) ? wishData.wishlist : []);
+      }
+    } catch {
+      // Ignore network/abort errors
+    }
+  }, []);
+
+  useEffect(() => {
+    if (isAdminRoute) return;
+    const controller = new AbortController();
+    void loadCustomerWishlist(controller.signal);
+    return () => controller.abort();
+  }, [isAdminRoute, loadCustomerWishlist]);
+
+  const wishlistIds = useMemo(
+    () => new Set(wishlist.map((item) => item.productId)),
+    [wishlist]
+  );
+
+  const saveWishlistTarget = useCallback(
+    async (target: { product: HoodieProduct; variantId?: string; size?: HoodieSize }) => {
+      const res = await fetch('/api/wishlist', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        credentials: 'include',
+        body: JSON.stringify({
+          productId: target.product.id,
+          ...(target.variantId ? { variantId: target.variantId } : {}),
+          ...(target.size ? { size: target.size } : {}),
+        }),
+      });
+      if (res.status === 401) {
+        setCustomerUser(null);
+        setWishlist([]);
+        setPendingWishlistTarget(target);
+        setAuthModalOpen(true);
+        return;
+      }
+      if (res.ok) {
+        const data = await res.json();
+        setWishlist(Array.isArray(data.wishlist) ? data.wishlist : []);
+      }
+    },
+    []
+  );
+
+  const handleRemoveWishlist = useCallback(async (productId: string) => {
+    const res = await fetch(`/api/wishlist/${encodeURIComponent(productId)}`, {
+      method: 'DELETE',
+      headers: {
+        'X-Requested-With': 'XMLHttpRequest',
+      },
+      credentials: 'include',
+    });
+    if (res.status === 401) {
+      setCustomerUser(null);
+      setWishlist([]);
+      return;
+    }
+    if (res.ok) {
+      const data = await res.json();
+      setWishlist(Array.isArray(data.wishlist) ? data.wishlist : []);
+    }
+  }, []);
+
+  const handleToggleWishlist = useCallback(
+    (product: HoodieProduct, variantId?: string, size?: HoodieSize) => {
+      if (!customerUser) {
+        setPendingWishlistTarget({ product, variantId, size });
+        setAuthModalOpen(true);
+        return;
+      }
+      if (wishlistIds.has(product.id)) {
+        void handleRemoveWishlist(product.id);
+      } else {
+        void saveWishlistTarget({ product, variantId, size });
+      }
+    },
+    [customerUser, wishlistIds, handleRemoveWishlist, saveWishlistTarget]
+  );
+
+  const handleCustomerAuthenticated = useCallback(
+    async (user: CustomerUser, serverWishlist: WishlistItem[]) => {
+      setCustomerUser(user);
+      setWishlist(serverWishlist);
+      setAuthModalOpen(false);
+      const pending = pendingWishlistTarget;
+      setPendingWishlistTarget(null);
+      if (pending) {
+        await saveWishlistTarget(pending);
+      }
+    },
+    [pendingWishlistTarget, saveWishlistTarget]
+  );
+
+  const handleCustomerLogout = useCallback(async () => {
+    try {
+      await fetch('/api/customer/auth/logout', {
+        method: 'POST',
+        headers: { 'X-Requested-With': 'XMLHttpRequest' },
+        credentials: 'include',
+      });
+    } catch {
+      // Ignore network errors on logout
+    }
+    setCustomerUser(null);
+    setWishlist([]);
+  }, []);
 
   const handleBackToStorefrontFromAdmin = () => {
     if (isAdminPath()) {
@@ -199,12 +351,30 @@ export default function App() {
       product.variants.find((v) => v.id === variantId) || product.variants[0];
     if (!variant) return;
 
+    const sizeStock = getVariantSizeStock(variant, product, size);
+    if (sizeStock <= 0) return;
+
+    const pricing = getEffectiveVariantPricing(product, variant);
+    const variantImages = getVariantImages(variant, product);
+    const leadImage = variantImages[0] || variant.imageUrl;
+    const itemSku = getVariantSku(product, variant, size);
+
     const key = `${product.id}::${variant.id}::${size}`;
     setCart((prev) => {
       const existing = prev.find((item) => item.key === key);
       if (existing) {
+        const nextQty = Math.min(sizeStock, existing.quantity + quantity);
         return prev.map((item) =>
-          item.key === key ? { ...item, quantity: item.quantity + quantity } : item
+          item.key === key
+            ? {
+                ...item,
+                quantity: nextQty,
+                pricePkr: pricing.pricePkr,
+                ...(pricing.compareAtPkr ? { compareAtPkr: pricing.compareAtPkr } : {}),
+                imageUrl: leadImage,
+                ...(itemSku ? { sku: itemSku } : {}),
+              }
+            : item
         );
       }
       return [
@@ -215,11 +385,13 @@ export default function App() {
           productName: product.name,
           category: product.category,
           variantId: variant.id,
+          ...(itemSku ? { sku: itemSku } : {}),
           colorName: variant.colorName,
-          imageUrl: variant.imageUrl,
+          imageUrl: leadImage,
           size,
-          pricePkr: product.pricePkr,
-          quantity,
+          pricePkr: pricing.pricePkr,
+          ...(pricing.compareAtPkr ? { compareAtPkr: pricing.compareAtPkr } : {}),
+          quantity: Math.min(sizeStock, Math.max(1, quantity)),
         },
       ];
     });
@@ -231,9 +403,20 @@ export default function App() {
   const handleUpdateQuantity = (key: string, delta: number) => {
     setCart((prev) =>
       prev
-        .map((item) =>
-          item.key === key ? { ...item, quantity: item.quantity + delta } : item
-        )
+        .map((item) => {
+          if (item.key !== key) return item;
+          const next = item.quantity + delta;
+          if (delta > 0) {
+            const prod = hoodies.find((p) => p.id === item.productId);
+            const variant =
+              prod?.variants.find((v) => v.id === item.variantId) || prod?.variants[0];
+            if (prod) {
+              const maxStock = getVariantSizeStock(variant, prod, item.size);
+              return { ...item, quantity: Math.min(maxStock, next) };
+            }
+          }
+          return { ...item, quantity: next };
+        })
         .filter((item) => item.quantity > 0)
     );
   };
@@ -242,9 +425,18 @@ export default function App() {
     setCart((prev) => prev.filter((item) => item.key !== key));
   };
 
-  const handleOrderPlaced = (newOrder: OrderRecord) => {
-    setOrders((prev) => [newOrder, ...prev]);
+  const handleOrderPlaced = (_newOrder: OrderRecord, updatedProducts?: HoodieProduct[]) => {
+    if (Array.isArray(updatedProducts) && updatedProducts.length > 0) {
+      setHoodies(normalizeProducts(updatedProducts, INITIAL_HOODIES));
+    }
     setCart([]);
+    void refreshFromServer();
+  };
+
+  const handleOrderCancelled = (updatedProducts?: HoodieProduct[]) => {
+    if (Array.isArray(updatedProducts) && updatedProducts.length > 0) {
+      setHoodies(normalizeProducts(updatedProducts, INITIAL_HOODIES));
+    }
     void refreshFromServer();
   };
 
@@ -262,18 +454,26 @@ export default function App() {
     }
   };
 
-  const handleUpdateOrderStatus = async (orderId: string, status: OrderStatus) => {
+  const handleUpdateOrderStatus = async (
+    orderId: string,
+    status: OrderStatus,
+    cancellationReason?: string
+  ) => {
     const res = await fetch(`/api/orders/${orderId}`, {
       method: 'PATCH',
       headers: getAdminHeaders(true),
-      body: JSON.stringify({ status }),
+      body: JSON.stringify({ status, ...(cancellationReason ? { cancellationReason } : {}) }),
     });
     handleAdminUnauthorized(res.status);
-    if (res.ok) {
-      const data = await res.json();
-      setOrders((prev) =>
-        prev.map((o) => (o.id === orderId ? data.order : o))
-      );
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Failed to update order status.');
+    }
+    setOrders((prev) =>
+      prev.map((o) => (o.id === orderId ? data.order : o))
+    );
+    if (Array.isArray(data.products)) {
+      setHoodies(normalizeProducts(data.products, INITIAL_HOODIES));
     }
   };
 
@@ -443,6 +643,8 @@ export default function App() {
               <NewArrivalsSection
                 hoodies={hoodies}
                 settings={storeSettings}
+                wishlistIds={wishlistIds}
+                onToggleWishlist={(p) => handleToggleWishlist(p)}
                 onSelectProduct={handleOpenProduct}
               />
             )}
@@ -466,6 +668,8 @@ export default function App() {
               <BestSellersAndAtelierSection
                 hoodies={hoodies}
                 settings={storeSettings}
+                wishlistIds={wishlistIds}
+                onToggleWishlist={(p) => handleToggleWishlist(p)}
                 onSelectProduct={handleOpenProduct}
                 onSeeAll={() => handleExploreCategory('All')}
               />
@@ -478,6 +682,8 @@ export default function App() {
             key={catalogCategory}
             hoodies={hoodies}
             initialCategory={catalogCategory}
+            wishlistIds={wishlistIds}
+            onToggleWishlist={(p) => handleToggleWishlist(p)}
             onSelectProduct={handleOpenProduct}
             onBackHome={() => handleNavigate('home')}
           />
@@ -485,8 +691,14 @@ export default function App() {
 
         {activePage === 'account' && (
           <AccountAndAdminView
-            orders={orders}
-            onOrdersSynced={setOrders}
+            customerUser={customerUser}
+            wishlistItems={wishlist}
+            hoodies={hoodies}
+            onOpenCustomerAuth={() => setAuthModalOpen(true)}
+            onCustomerLogout={handleCustomerLogout}
+            onRemoveWishlist={handleRemoveWishlist}
+            onSelectProduct={handleOpenProduct}
+            onOrderCancelled={handleOrderCancelled}
             onBackHome={() => handleNavigate('home')}
           />
         )}
@@ -503,9 +715,22 @@ export default function App() {
       <ProductDetailModal
         product={selectedProduct}
         initialVariantId={selectedVariantId}
+        lowStockThreshold={storeSettings.lowStockThreshold}
+        isWishlisted={selectedProduct ? wishlistIds.has(selectedProduct.id) : false}
+        onToggleWishlist={handleToggleWishlist}
         onClose={() => setSelectedProduct(null)}
         onAddToBag={handleAddToBag}
         onOpenSizeGuide={() => setSizeGuideOpen(true)}
+      />
+
+      <CustomerAuthModal
+        open={authModalOpen}
+        pendingProductName={pendingWishlistTarget?.product.name}
+        onClose={() => {
+          setAuthModalOpen(false);
+          setPendingWishlistTarget(null);
+        }}
+        onAuthenticated={handleCustomerAuthenticated}
       />
 
       <SizeGuideModal
@@ -523,6 +748,7 @@ export default function App() {
       <CartDrawer
         open={bagOpen}
         items={cart}
+        hoodies={hoodies}
         settings={storeSettings}
         onClose={() => setBagOpen(false)}
         onUpdateQuantity={handleUpdateQuantity}
@@ -540,6 +766,7 @@ export default function App() {
         settings={storeSettings}
         onClose={() => setCheckoutOpen(false)}
         onOrderPlaced={handleOrderPlaced}
+        onOrderCancelled={handleOrderCancelled}
       />
 
       {storeSettings.showWhatsappHelpline && (

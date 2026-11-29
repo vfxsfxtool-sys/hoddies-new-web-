@@ -1,13 +1,20 @@
 import React, { useEffect } from 'react';
-import { ArrowRight, ShoppingBag, Trash2, X } from 'lucide-react';
+import { ArrowRight, ShoppingBag, Tag, Trash2, X } from 'lucide-react';
 import { DEFAULT_STORE_SETTINGS } from '../lib/catalog';
-import { calculateCartTotals, formatPKR } from '../lib/commerce';
-import { CartItem, StoreSettings } from '../lib/types';
+import {
+  calculateCartTotals,
+  formatPKR,
+  formatThresholdUnlockedMessage,
+  getThresholdDiscountOptions,
+  getVariantSizeStock,
+} from '../lib/commerce';
+import { CartItem, HoodieProduct, StoreSettings } from '../lib/types';
 import { SafeImage } from './SafeImage';
 
 interface CartDrawerProps {
   open: boolean;
   items: CartItem[];
+  hoodies?: HoodieProduct[];
   settings?: StoreSettings;
   onClose: () => void;
   onUpdateQuantity: (key: string, delta: number) => void;
@@ -19,6 +26,7 @@ interface CartDrawerProps {
 export const CartDrawer: React.FC<CartDrawerProps> = ({
   open,
   items,
+  hoodies,
   settings = DEFAULT_STORE_SETTINGS,
   onClose,
   onUpdateQuantity,
@@ -29,7 +37,9 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   const totals = calculateCartTotals(
     items,
     settings.freeShippingThresholdPkr,
-    settings.standardShippingPkr
+    settings.standardShippingPkr,
+    0,
+    getThresholdDiscountOptions(settings)
   );
 
   useEffect(() => {
@@ -73,26 +83,64 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
         </div>
 
         {/* Free Shipping Progress */}
-        <div className="px-6 py-3.5 bg-[#EFEFEA] border-b border-[#E5E5DF]">
-          <p className="text-[12px] text-[#3D3D38] mb-2">
-            {totals.freeShippingRemainingPkr === 0 && totals.itemCount > 0 ? (
-              <span>You qualify for <strong>Free Nationwide Delivery</strong> across Pakistan.</span>
-            ) : (
-              <span>
-                Add{' '}
-                <strong className="font-mono tabular-nums">
-                  {formatPKR(totals.freeShippingRemainingPkr)}
-                </strong>{' '}
-                more for free shipping (orders over {formatPKR(settings.freeShippingThresholdPkr)}).
-              </span>
-            )}
-          </p>
-          <div className="w-full h-1.5 bg-[#DCDCD5] rounded-full overflow-hidden">
-            <div
-              className="h-full bg-[#111111] transition-all duration-300"
-              style={{ width: `${totals.freeShippingProgressPct}%` }}
-            />
+        <div className="px-6 py-3.5 bg-[#EFEFEA] border-b border-[#E5E5DF] space-y-3">
+          <div>
+            <p className="text-[12px] text-[#3D3D38] mb-1.5">
+              {totals.freeShippingRemainingPkr === 0 && totals.itemCount > 0 ? (
+                <span>You qualify for <strong>Free Nationwide Delivery</strong> across Pakistan.</span>
+              ) : (
+                <span>
+                  Add{' '}
+                  <strong className="font-mono tabular-nums">
+                    {formatPKR(totals.freeShippingRemainingPkr)}
+                  </strong>{' '}
+                  more for free shipping (orders over {formatPKR(settings.freeShippingThresholdPkr)}).
+                </span>
+              )}
+            </p>
+            <div className="w-full h-1.5 bg-[#DCDCD5] rounded-full overflow-hidden">
+              <div
+                className="h-full bg-[#111111] transition-all duration-300"
+                style={{ width: `${totals.freeShippingProgressPct}%` }}
+              />
+            </div>
           </div>
+
+          {totals.thresholdDiscountEnabled && (
+            <div
+              data-testid="cart-threshold-discount-progress"
+              className="pt-2.5 border-t border-[#DCDCD5]"
+            >
+              <p className="text-[12px] text-[#3D3D38] mb-1.5 flex items-center gap-1.5">
+                <Tag className="w-3.5 h-3.5 text-[#E84A27] shrink-0" />
+                {totals.thresholdDiscountApplied ? (
+                  <span className="font-medium text-[#2B6E44]">
+                    {formatThresholdUnlockedMessage(settings, totals.thresholdDiscountPct)}
+                  </span>
+                ) : (
+                  <span>
+                    Spend{' '}
+                    <strong className="font-mono tabular-nums text-[#111111]">
+                      {formatPKR(totals.thresholdDiscountRemainingPkr)}
+                    </strong>{' '}
+                    more to unlock{' '}
+                    <strong className="font-mono text-[#E84A27]">
+                      {totals.thresholdDiscountPct}% OFF
+                    </strong>
+                    .
+                  </span>
+                )}
+              </p>
+              <div className="w-full h-1.5 bg-[#DCDCD5] rounded-full overflow-hidden">
+                <div
+                  className={`h-full transition-all duration-300 ${
+                    totals.thresholdDiscountApplied ? 'bg-[#2B6E44]' : 'bg-[#E84A27]'
+                  }`}
+                  style={{ width: `${totals.thresholdDiscountProgressPct}%` }}
+                />
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Bag Items */}
@@ -122,7 +170,14 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
               </button>
             </div>
           ) : (
-            items.map((item) => (
+            items.map((item) => {
+              const prod = hoodies?.find((p) => p.id === item.productId);
+              const variant =
+                prod?.variants.find((v) => v.id === item.variantId) || prod?.variants[0];
+              const maxSizeStock = prod ? getVariantSizeStock(variant, prod, item.size) : Infinity;
+              const atCap = Number.isFinite(maxSizeStock) && item.quantity >= maxSizeStock;
+
+              return (
               <div
                 key={item.key}
                 className="flex gap-4 p-3.5 rounded-2xl bg-[#FFFFFF] border border-[#E5E5DF]"
@@ -142,6 +197,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                       </h3>
                       <p className="text-[12px] text-[#6E6E68] truncate">
                         {item.colorName} · Size {item.size}
+                        {item.sku ? ` · ${item.sku}` : ''}
                       </p>
                     </div>
                     <button
@@ -155,34 +211,50 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                   </div>
 
                   <div className="flex items-center justify-between mt-3">
-                    <div className="inline-flex items-center border border-[#DCDCD5] rounded-full bg-[#F7F7F5]">
-                      <button
-                        type="button"
-                        aria-label={`Decrease quantity for ${item.productName}`}
-                        onClick={() => onUpdateQuantity(item.key, -1)}
-                        className="w-7 h-7 text-[14px] text-[#111111] hover:bg-[#EAEAE5] rounded-l-full"
-                      >
-                        −
-                      </button>
-                      <span className="w-7 text-center font-mono text-[12px] tabular-nums">
-                        {item.quantity}
-                      </span>
-                      <button
-                        type="button"
-                        aria-label={`Increase quantity for ${item.productName}`}
-                        onClick={() => onUpdateQuantity(item.key, 1)}
-                        className="w-7 h-7 text-[14px] text-[#111111] hover:bg-[#EAEAE5] rounded-r-full"
-                      >
-                        +
-                      </button>
+                    <div className="flex items-center gap-2">
+                      <div className="inline-flex items-center border border-[#DCDCD5] rounded-full bg-[#F7F7F5]">
+                        <button
+                          type="button"
+                          aria-label={`Decrease quantity for ${item.productName}`}
+                          onClick={() => onUpdateQuantity(item.key, -1)}
+                          className="w-7 h-7 text-[14px] text-[#111111] hover:bg-[#EAEAE5] rounded-l-full"
+                        >
+                          −
+                        </button>
+                        <span className="w-7 text-center font-mono text-[12px] tabular-nums">
+                          {item.quantity}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label={`Increase quantity for ${item.productName}`}
+                          disabled={atCap}
+                          onClick={() => onUpdateQuantity(item.key, 1)}
+                          className="w-7 h-7 text-[14px] text-[#111111] hover:bg-[#EAEAE5] disabled:opacity-40 rounded-r-full"
+                        >
+                          +
+                        </button>
+                      </div>
+                      {atCap && (
+                        <span className="text-[10px] font-mono text-[#9E2B12]">
+                          Max {maxSizeStock}
+                        </span>
+                      )}
                     </div>
-                    <span className="font-mono text-[13px] font-semibold text-[#111111] tabular-nums">
-                      {formatPKR(item.pricePkr * item.quantity)}
-                    </span>
+                    <div className="text-right font-mono tabular-nums">
+                      {item.compareAtPkr && item.compareAtPkr > item.pricePkr && (
+                        <span className="text-[11px] text-[#8E8E87] line-through mr-1.5">
+                          {formatPKR(item.compareAtPkr * item.quantity)}
+                        </span>
+                      )}
+                      <span className="text-[13px] font-semibold text-[#111111]">
+                        {formatPKR(item.pricePkr * item.quantity)}
+                      </span>
+                    </div>
                   </div>
                 </div>
               </div>
-            ))
+              );
+            })
           )}
         </div>
 
@@ -194,6 +266,12 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                 <span>Subtotal</span>
                 <span className="font-mono tabular-nums">{formatPKR(totals.subtotalPkr)}</span>
               </div>
+              {totals.discountPkr > 0 && (
+                <div className="flex justify-between text-[#2B6E44] font-medium">
+                  <span>Automatic Discount ({totals.discountPct}% OFF)</span>
+                  <span className="font-mono tabular-nums">−{formatPKR(totals.discountPkr)}</span>
+                </div>
+              )}
               <div className="flex justify-between text-[#52524E]">
                 <span>Nationwide Delivery</span>
                 <span className="font-mono tabular-nums">

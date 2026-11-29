@@ -1,8 +1,23 @@
 export type HoodieCategory = 'Heavyweight' | 'Oversized' | 'Zip-Up' | 'Essential';
 
-export type HoodieSize = 'XS' | 'S' | 'M' | 'L' | 'XL' | 'XXL';
+export type StandardHoodieSize = 'XS' | 'S' | 'M' | 'L' | 'XL' | 'XXL';
+export type HoodieSize = StandardHoodieSize | (string & {});
 
-export type OrderStatus = 'Pending' | 'Confirmed' | 'Dispatched' | 'Delivered';
+export type SizeStockStatus = 'In Stock' | 'Low Stock' | 'Out of Stock' | 'Disabled';
+
+export interface VariantSizeInventory {
+  size: HoodieSize;
+  stock: number;
+  available: boolean;
+  sku?: string;
+}
+
+export type OrderStatus =
+  | 'Pending'
+  | 'Confirmed'
+  | 'Dispatched'
+  | 'Delivered'
+  | 'Cancelled';
 
 export type PaymentMethod = 'COD' | 'JazzCash' | 'Easypaisa';
 
@@ -12,6 +27,13 @@ export interface HoodieVariant {
   swatchHex: string;
   secondaryHex?: string;
   imageUrl: string;
+  images?: string[];
+  videoUrl?: string;
+  sku?: string;
+  stock?: number;
+  sizeInventory?: VariantSizeInventory[];
+  pricePkr?: number;
+  compareAtPkr?: number;
 }
 
 export interface HeroCollection {
@@ -43,7 +65,11 @@ export interface HoodieProduct {
   stock: number;
   sizes: HoodieSize[];
   variants: HoodieVariant[];
+  defaultVariantId?: string;
+  primaryImageUrl?: string;
+  images?: string[];
   videoUrl?: string;
+  videos?: string[];
   specs: {
     weight: string;
     cotton: string;
@@ -57,10 +83,12 @@ export interface CartItem {
   productName: string;
   category: HoodieCategory;
   variantId: string;
+  sku?: string;
   colorName: string;
   imageUrl: string;
   size: HoodieSize;
   pricePkr: number;
+  compareAtPkr?: number;
   quantity: number;
 }
 
@@ -76,6 +104,13 @@ export interface CheckoutFormInput {
   notes?: string;
 }
 
+export interface OrderStatusHistoryEntry {
+  status: OrderStatus;
+  at: string;
+  actor: 'customer' | 'admin' | 'system';
+  note?: string;
+}
+
 export interface OrderRecord {
   id: string;
   orderNumber: string;
@@ -85,9 +120,19 @@ export interface OrderRecord {
   items: CartItem[];
   subtotalPkr: number;
   discountPkr?: number;
+  discountPct?: number;
+  discountType?: 'threshold' | 'promo';
+  discountedSubtotalPkr?: number;
+  thresholdMinSubtotalPkr?: number;
   promoCode?: string;
   shippingPkr: number;
   totalPkr: number;
+  trackingToken?: string;
+  cancelledAt?: string;
+  cancelledBy?: 'customer' | 'admin';
+  cancellationReason?: string;
+  stockRestored?: boolean;
+  statusHistory?: OrderStatusHistoryEntry[];
 }
 
 export interface StoreSettings {
@@ -120,11 +165,17 @@ export interface StoreSettings {
   atelierDetailImage: string;
   freeShippingThresholdPkr: number;
   standardShippingPkr: number;
+  lowStockThreshold: number;
   deliveryEstimateText: string;
   returnPolicyText: string;
   promoCode: string;
   promoDiscountPct: number;
   promoActive: boolean;
+  thresholdDiscountActive: boolean;
+  thresholdDiscountMinSubtotalPkr: number;
+  thresholdDiscountPct: number;
+  thresholdDiscountMaxPkr?: number;
+  thresholdDiscountMessage?: string;
   enableCod: boolean;
   enableJazzCash: boolean;
   enableEasypaisa: boolean;
@@ -142,6 +193,48 @@ export interface AdminAuthRecord {
   passwordHash: string;
 }
 
+export interface CustomerAccountRecord {
+  id: string;
+  email: string;
+  fullName: string;
+  salt: string;
+  passwordHash: string;
+  createdAt: string;
+}
+
+export interface CustomerUser {
+  id: string;
+  email: string;
+  fullName: string;
+}
+
+export interface WishlistItem {
+  id: string;
+  productId: string;
+  variantId?: string;
+  size?: HoodieSize;
+  addedAt: string;
+}
+
+export type ReviewStatus = 'pending' | 'approved' | 'rejected';
+
+export interface ProductReview {
+  id: string;
+  orderId: string;
+  orderNumber: string;
+  productId: string;
+  productName: string;
+  variantId?: string;
+  colorName?: string;
+  size?: HoodieSize;
+  customerName: string;
+  rating: number;
+  comment: string;
+  status: ReviewStatus;
+  createdAt: string;
+  moderatedAt?: string;
+}
+
 export interface StoreData {
   products: HoodieProduct[];
   collections: HeroCollection[];
@@ -149,4 +242,7 @@ export interface StoreData {
   subscribers: string[];
   settings?: StoreSettings;
   adminAuth?: AdminAuthRecord;
+  customers?: CustomerAccountRecord[];
+  wishlists?: Record<string, WishlistItem[]>;
+  reviews?: ProductReview[];
 }

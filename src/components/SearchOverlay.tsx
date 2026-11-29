@@ -1,6 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Search, X } from 'lucide-react';
-import { filterAndSortHoodies, formatPKR } from '../lib/commerce';
+import {
+  filterAndSortHoodies,
+  formatPKR,
+  getDefaultVariant,
+  getEffectiveVariantPricing,
+  getPrimaryProductImage,
+} from '../lib/commerce';
 import { HoodieProduct } from '../lib/types';
 import { SafeImage } from './SafeImage';
 
@@ -73,38 +79,50 @@ export const SearchOverlay: React.FC<SearchOverlayProps> = ({
               No hoodies found for “{query}”.
             </p>
           ) : (
-            results.map((product) => (
-              <button
-                key={product.id}
-                type="button"
-                onClick={() => {
-                  onClose();
-                  onSelectProduct(product);
-                }}
-                className="w-full flex items-center justify-between gap-4 p-3 rounded-2xl hover:bg-[#EFEFEA] transition-colors text-left"
-              >
-                <div className="flex items-center gap-3.5 min-w-0">
-                  <div className="w-14 h-14 rounded-xl overflow-hidden bg-[#E7E7E1] shrink-0">
-                    <SafeImage
-                      src={product.variants[0]?.imageUrl || ''}
-                      alt={product.name}
-                      className="w-full h-full object-cover"
-                    />
+            results.map((product) => {
+              const defVariant = getDefaultVariant(product);
+              const pricing = getEffectiveVariantPricing(product, defVariant);
+              const thumb = getPrimaryProductImage(product);
+              return (
+                <button
+                  key={product.id}
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onSelectProduct(product);
+                  }}
+                  className="w-full flex items-center justify-between gap-4 p-3 rounded-2xl hover:bg-[#EFEFEA] transition-colors text-left"
+                >
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <div className="w-14 h-14 rounded-xl overflow-hidden bg-[#E7E7E1] shrink-0">
+                      <SafeImage
+                        src={thumb}
+                        alt={product.name}
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="font-display text-[15px] font-semibold text-[#111111] truncate">
+                        {product.name}
+                      </p>
+                      <p className="text-[12px] text-[#6E6E68] truncate">
+                        {product.category} · {product.gsm} GSM · {product.variants.length} colours
+                      </p>
+                    </div>
                   </div>
-                  <div className="min-w-0">
-                    <p className="font-display text-[15px] font-semibold text-[#111111] truncate">
-                      {product.name}
-                    </p>
-                    <p className="text-[12px] text-[#6E6E68] truncate">
-                      {product.category} · {product.gsm} GSM · {product.variants.length} colours
-                    </p>
+                  <div className="text-right font-mono tabular-nums shrink-0">
+                    {pricing.compareAtPkr && (
+                      <span className="block text-[11px] text-[#8E8E87] line-through">
+                        {formatPKR(pricing.compareAtPkr)}
+                      </span>
+                    )}
+                    <span className="text-[13px] font-medium text-[#111111]">
+                      {formatPKR(pricing.pricePkr)}
+                    </span>
                   </div>
-                </div>
-                <span className="font-mono text-[13px] font-medium text-[#111111] tabular-nums shrink-0">
-                  {formatPKR(product.pricePkr)}
-                </span>
-              </button>
-            ))
+                </button>
+              );
+            })
           )}
         </div>
       </div>

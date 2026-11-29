@@ -1,11 +1,53 @@
 {
   "products": [
     {
+      "id": "zrv-mx1uypxm",
+      "slug": "women's-stitched-fleece-printed-fleece-jacket",
+      "name": "Women's Stitched Fleece Printed Fleece Jacket",
+      "heroWord": "WOMENSSTIT",
+      "category": "Essential",
+      "collectionId": "col-streetwear",
+      "pricePkr": 2900,
+      "gsm": 385,
+      "fabricComposition": "100% Combed Pakistani Cotton Fleece",
+      "fitLabel": "Boxy Dropped Shoulder",
+      "shortDescription": "Fleece\nPattern\nPrinted\nNeck Type\nRound Neck\nAvailable Sizes\nMedium, Large, X-Large\nNumber Of Pieces\n1 Pc\nPackage Includes\n1 x Jacket",
+      "editorialNote": "Crafted in small batches for year-round wear across Pakistan.",
+      "badge": "New",
+      "featuredInHero": false,
+      "isNewArrival": true,
+      "isBestSeller": false,
+      "stock": 31,
+      "sizes": [
+        "S",
+        "M",
+        "L",
+        "XL"
+      ],
+      "specs": {
+        "weight": "385 GSM",
+        "cotton": "100% Cotton",
+        "shrinkage": "Pre-shrunk"
+      },
+      "variants": [
+        {
+          "id": "var-mx1uyp18",
+          "colorName": "BLUE/RED/WHITE",
+          "swatchHex": "#EDEBE4",
+          "imageUrl": "https://ovlxgmzchltegcbuqflf.supabase.co/storage/v1/object/public/cb364620-589f-4129-a065-9392761d6a88/uploads/zrv-mx1usihy-f6539f52.jpg",
+          "images": [
+            "https://ovlxgmzchltegcbuqflf.supabase.co/storage/v1/object/public/cb364620-589f-4129-a065-9392761d6a88/uploads/zrv-mx1usihy-f6539f52.jpg"
+          ]
+        }
+      ]
+    },
+    {
       "id": "zrv-kora",
       "slug": "the-kora",
       "name": "Kora",
       "heroWord": "KORA",
       "category": "Heavyweight",
+      "collectionId": "col-daily-wear",
       "pricePkr": 9800,
       "gsm": 480,
       "fabricComposition": "100% Combed Pakistani Long-Staple Cotton",
@@ -16,7 +58,7 @@
       "featuredInHero": true,
       "isNewArrival": true,
       "isBestSeller": true,
-      "stock": 42,
+      "stock": 40,
       "sizes": [
         "XS",
         "S",
@@ -36,31 +78,42 @@
           "colorName": "Chalk / Raw",
           "swatchHex": "#EDEBE4",
           "secondaryHex": "#D5D2C8",
-          "imageUrl": "/src/assets/images/hoodie_kora_chalk_1795369647536.jpg"
+          "imageUrl": "/src/assets/images/hoodie_kora_chalk_1795369647536.jpg",
+          "images": [
+            "/src/assets/images/hoodie_kora_chalk_1795369647536.jpg"
+          ]
         },
         {
           "id": "kora-clay",
           "colorName": "Terracotta / Clay",
           "swatchHex": "#9C422B",
           "secondaryHex": "#6F2B1A",
-          "imageUrl": "/src/assets/images/hoodie_kora_clay_1795369647637.jpg"
+          "imageUrl": "/src/assets/images/hoodie_kora_clay_1795369647637.jpg",
+          "images": [
+            "/src/assets/images/hoodie_kora_clay_1795369647637.jpg"
+          ]
         },
         {
           "id": "kora-moss",
           "colorName": "Sage / Moss",
           "swatchHex": "#6F785A",
           "secondaryHex": "#4F573E",
-          "imageUrl": "/src/assets/images/hoodie_kora_moss_1795369648281.jpg"
+          "imageUrl": "/src/assets/images/hoodie_kora_moss_1795369648281.jpg",
+          "images": [
+            "/src/assets/images/hoodie_kora_moss_1795369648281.jpg"
+          ]
         },
         {
           "id": "kora-slate",
           "colorName": "Slate / Ash",
           "swatchHex": "#596066",
           "secondaryHex": "#3B4044",
-          "imageUrl": "/src/assets/images/hoodie_monolith_slate_1795369648326.jpg"
+          "imageUrl": "/src/assets/images/hoodie_monolith_slate_1795369648326.jpg",
+          "images": [
+            "/src/assets/images/hoodie_monolith_slate_1795369648326.jpg"
+          ]
         }
-      ],
-      "collectionId": "col-daily-wear"
+      ]
     },
     {
       "id": "zrv-vesper",
@@ -68,6 +121,7 @@
       "name": "Vesper",
       "heroWord": "VESPER",
       "category": "Zip-Up",
+      "collectionId": "col-gym-wear",
       "pricePkr": 11400,
       "gsm": 500,
       "fabricComposition": "100% Brushed Heavy Cotton Fleece",
@@ -97,17 +151,22 @@
           "colorName": "Obsidian / Matte",
           "swatchHex": "#191919",
           "secondaryHex": "#3A3A3A",
-          "imageUrl": "/src/assets/images/hoodie_vesper_obsidian_1795369647720.jpg"
+          "imageUrl": "/src/assets/images/hoodie_vesper_obsidian_1795369647720.jpg",
+          "images": [
+            "/src/assets/images/hoodie_vesper_obsidian_1795369647720.jpg"
+          ]
         },
         {
           "id": "vesper-slate",
           "colorName": "Ash / Concrete",
           "swatchHex": "#596066",
           "secondaryHex": "#848A90",
-          "imageUrl": "/src/assets/images/hoodie_monolith_slate_1795369648326.jpg"
+          "imageUrl": "/src/assets/images/hoodie_monolith_slate_1795369648326.jpg",
+          "images": [
+            "/src/assets/images/hoodie_monolith_slate_1795369648326.jpg"
+          ]
         }
-      ],
-      "collectionId": "col-gym-wear"
+      ]
     },
     {
       "id": "zrv-monolith",
@@ -115,6 +174,7 @@
       "name": "Monolith",
       "heroWord": "MONOLITH",
       "category": "Oversized",
+      "collectionId": "col-streetwear",
       "pricePkr": 10500,
       "gsm": 520,
       "fabricComposition": "100% Ultra-Dense Loopback Cotton",
@@ -144,24 +204,32 @@
           "colorName": "Concrete / Slate",
           "swatchHex": "#596066",
           "secondaryHex": "#2C3135",
-          "imageUrl": "/src/assets/images/hoodie_monolith_slate_1795369648326.jpg"
+          "imageUrl": "/src/assets/images/hoodie_monolith_slate_1795369648326.jpg",
+          "images": [
+            "/src/assets/images/hoodie_monolith_slate_1795369648326.jpg"
+          ]
         },
         {
           "id": "monolith-obsidian",
           "colorName": "Obsidian / Onyx",
           "swatchHex": "#18181B",
           "secondaryHex": "#27272A",
-          "imageUrl": "/src/assets/images/hoodie_vesper_obsidian_1795369647720.jpg"
+          "imageUrl": "/src/assets/images/hoodie_vesper_obsidian_1795369647720.jpg",
+          "images": [
+            "/src/assets/images/hoodie_vesper_obsidian_1795369647720.jpg"
+          ]
         },
         {
           "id": "monolith-chalk",
           "colorName": "Chalk / Stone",
           "swatchHex": "#EDEBE4",
           "secondaryHex": "#C7C3B7",
-          "imageUrl": "/src/assets/images/hoodie_kora_chalk_1795369647536.jpg"
+          "imageUrl": "/src/assets/images/hoodie_kora_chalk_1795369647536.jpg",
+          "images": [
+            "/src/assets/images/hoodie_kora_chalk_1795369647536.jpg"
+          ]
         }
-      ],
-      "collectionId": "col-streetwear"
+      ]
     },
     {
       "id": "zrv-drift",
@@ -169,6 +237,7 @@
       "name": "Drift",
       "heroWord": "DRIFT",
       "category": "Essential",
+      "collectionId": "col-essentials",
       "pricePkr": 8600,
       "gsm": 420,
       "fabricComposition": "100% Breathable Mid-Heavy French Terry",
@@ -199,24 +268,32 @@
           "colorName": "Indus / Cobalt",
           "swatchHex": "#355A82",
           "secondaryHex": "#243F5C",
-          "imageUrl": "/src/assets/images/hoodie_drift_cobalt_1795369648190.jpg"
+          "imageUrl": "/src/assets/images/hoodie_drift_cobalt_1795369648190.jpg",
+          "images": [
+            "/src/assets/images/hoodie_drift_cobalt_1795369648190.jpg"
+          ]
         },
         {
           "id": "drift-moss",
           "colorName": "Margalla / Moss",
           "swatchHex": "#6F785A",
           "secondaryHex": "#4E563F",
-          "imageUrl": "/src/assets/images/hoodie_kora_moss_1795369648281.jpg"
+          "imageUrl": "/src/assets/images/hoodie_kora_moss_1795369648281.jpg",
+          "images": [
+            "/src/assets/images/hoodie_kora_moss_1795369648281.jpg"
+          ]
         },
         {
           "id": "drift-sand",
           "colorName": "Cholistan / Sand",
           "swatchHex": "#D1BA97",
           "secondaryHex": "#AD946F",
-          "imageUrl": "/src/assets/images/hoodie_onyx_sand_1795369647003.jpg"
+          "imageUrl": "/src/assets/images/hoodie_onyx_sand_1795369647003.jpg",
+          "images": [
+            "/src/assets/images/hoodie_onyx_sand_1795369647003.jpg"
+          ]
         }
-      ],
-      "collectionId": "col-essentials"
+      ]
     },
     {
       "id": "zrv-onyx",
@@ -224,6 +301,7 @@
       "name": "Dune",
       "heroWord": "DUNE",
       "category": "Oversized",
+      "collectionId": "col-oversized",
       "pricePkr": 9400,
       "compareAtPkr": 10800,
       "gsm": 460,
@@ -253,17 +331,22 @@
           "colorName": "Desert / Sand",
           "swatchHex": "#D1BA97",
           "secondaryHex": "#9C8461",
-          "imageUrl": "/src/assets/images/hoodie_onyx_sand_1795369647003.jpg"
+          "imageUrl": "/src/assets/images/hoodie_onyx_sand_1795369647003.jpg",
+          "images": [
+            "/src/assets/images/hoodie_onyx_sand_1795369647003.jpg"
+          ]
         },
         {
           "id": "dune-clay",
           "colorName": "Terracotta / Clay",
           "swatchHex": "#9C422B",
           "secondaryHex": "#6F2B1A",
-          "imageUrl": "/src/assets/images/hoodie_kora_clay_1795369647637.jpg"
+          "imageUrl": "/src/assets/images/hoodie_kora_clay_1795369647637.jpg",
+          "images": [
+            "/src/assets/images/hoodie_kora_clay_1795369647637.jpg"
+          ]
         }
-      ],
-      "collectionId": "col-oversized"
+      ]
     },
     {
       "id": "zrv-solstice",
@@ -271,6 +354,7 @@
       "name": "Solstice",
       "heroWord": "SOLSTICE",
       "category": "Heavyweight",
+      "collectionId": "col-streetwear",
       "pricePkr": 9900,
       "gsm": 480,
       "fabricComposition": "100% Double-Knit Combed Cotton",
@@ -299,17 +383,22 @@
           "colorName": "Kiln / Terracotta",
           "swatchHex": "#9C422B",
           "secondaryHex": "#7A301D",
-          "imageUrl": "/src/assets/images/hoodie_kora_clay_1795369647637.jpg"
+          "imageUrl": "/src/assets/images/hoodie_kora_clay_1795369647637.jpg",
+          "images": [
+            "/src/assets/images/hoodie_kora_clay_1795369647637.jpg"
+          ]
         },
         {
           "id": "solstice-chalk",
           "colorName": "Chalk / Bone",
           "swatchHex": "#EDEBE4",
           "secondaryHex": "#CFCBC0",
-          "imageUrl": "/src/assets/images/hoodie_kora_chalk_1795369647536.jpg"
+          "imageUrl": "/src/assets/images/hoodie_kora_chalk_1795369647536.jpg",
+          "images": [
+            "/src/assets/images/hoodie_kora_chalk_1795369647536.jpg"
+          ]
         }
-      ],
-      "collectionId": "col-streetwear"
+      ]
     },
     {
       "id": "zrv-canopy",
@@ -317,6 +406,7 @@
       "name": "Canopy",
       "heroWord": "CANOPY",
       "category": "Essential",
+      "collectionId": "col-gym-wear",
       "pricePkr": 8900,
       "gsm": 440,
       "fabricComposition": "100% Ring-Spun Loopback Terry",
@@ -347,17 +437,22 @@
           "colorName": "Margalla / Olive",
           "swatchHex": "#6F785A",
           "secondaryHex": "#4E563F",
-          "imageUrl": "/src/assets/images/hoodie_kora_moss_1795369648281.jpg"
+          "imageUrl": "/src/assets/images/hoodie_kora_moss_1795369648281.jpg",
+          "images": [
+            "/src/assets/images/hoodie_kora_moss_1795369648281.jpg"
+          ]
         },
         {
           "id": "canopy-cobalt",
           "colorName": "Indus / Cobalt",
           "swatchHex": "#355A82",
           "secondaryHex": "#243F5C",
-          "imageUrl": "/src/assets/images/hoodie_drift_cobalt_1795369648190.jpg"
+          "imageUrl": "/src/assets/images/hoodie_drift_cobalt_1795369648190.jpg",
+          "images": [
+            "/src/assets/images/hoodie_drift_cobalt_1795369648190.jpg"
+          ]
         }
-      ],
-      "collectionId": "col-gym-wear"
+      ]
     },
     {
       "id": "zrv-atelier",
@@ -365,6 +460,7 @@
       "name": "Atelier Core",
       "heroWord": "ATELIER",
       "category": "Heavyweight",
+      "collectionId": "col-daily-wear",
       "pricePkr": 10200,
       "gsm": 490,
       "fabricComposition": "100% Supima-Grade Combed Fleece",
@@ -393,17 +489,22 @@
           "colorName": "Gallery / Chalk",
           "swatchHex": "#EDEBE4",
           "secondaryHex": "#D4D0C5",
-          "imageUrl": "/src/assets/images/hoodie_kora_chalk_1795369647536.jpg"
+          "imageUrl": "/src/assets/images/hoodie_kora_chalk_1795369647536.jpg",
+          "images": [
+            "/src/assets/images/hoodie_kora_chalk_1795369647536.jpg"
+          ]
         },
         {
           "id": "atelier-obsidian",
           "colorName": "Charcoal / Onyx",
           "swatchHex": "#18181B",
           "secondaryHex": "#303036",
-          "imageUrl": "/src/assets/images/hoodie_vesper_obsidian_1795369647720.jpg"
+          "imageUrl": "/src/assets/images/hoodie_vesper_obsidian_1795369647720.jpg",
+          "images": [
+            "/src/assets/images/hoodie_vesper_obsidian_1795369647720.jpg"
+          ]
         }
-      ],
-      "collectionId": "col-daily-wear"
+      ]
     }
   ],
   "collections": [
@@ -411,66 +512,328 @@
       "id": "col-daily-wear",
       "name": "Daily Wear",
       "heroWord": "DAILY WEAR",
-      "productId": "zrv-kora",
-      "tagline": "Breathable loop-back cotton built for everyday transit across Lahore, Karachi, and Islamabad."
+      "tagline": "Breathable loop-back cotton built for everyday transit across Lahore, Karachi, and Islamabad.",
+      "productId": "zrv-kora"
     },
     {
       "id": "col-gym-wear",
       "name": "Gym Wear",
       "heroWord": "GYM WEAR",
-      "productId": "zrv-vesper",
-      "tagline": "Structured 500 GSM warm-up zip silhouettes engineered for mobility before and after training."
+      "tagline": "Structured 500 GSM warm-up zip silhouettes engineered for mobility before and after training.",
+      "productId": "zrv-vesper"
     },
     {
       "id": "col-streetwear",
       "name": "Streetwear",
       "heroWord": "STREETWEAR",
-      "productId": "zrv-monolith",
-      "tagline": "Ultra-dense 520 GSM dropped-shoulder hoodies with architectural drape and clean zero-drawcord collars."
+      "tagline": "Ultra-dense 520 GSM dropped-shoulder hoodies with architectural drape and clean zero-drawcord collars.",
+      "productId": "zrv-monolith"
     },
     {
       "id": "col-oversized",
       "name": "Oversized",
       "heroWord": "OVERSIZED",
-      "productId": "zrv-onyx",
-      "tagline": "Generous boxy cuts with raglan sleeves and tonal flatlock stitching."
+      "tagline": "Generous boxy cuts with raglan sleeves and tonal flatlock stitching.",
+      "productId": "zrv-onyx"
     },
     {
       "id": "col-essentials",
       "name": "Essentials",
       "heroWord": "ESSENTIALS",
-      "productId": "zrv-drift",
-      "tagline": "Garment-dyed core pullovers in signature Pakistani earth and indigo tones."
+      "tagline": "Garment-dyed core pullovers in signature Pakistani earth and indigo tones.",
+      "productId": "zrv-drift"
     }
   ],
   "orders": [
     {
-      "id": "ord-mws4zyjo",
-      "orderNumber": "ZRV-1043",
-      "createdAt": "2026-11-22T17:54:53.988Z",
+      "id": "ord-mx1wybtw",
+      "orderNumber": "ZRV-1048",
+      "createdAt": "2026-11-29T14:07:22.724+00:00",
+      "status": "Cancelled",
+      "customer": {
+        "city": "Lahore",
+        "email": "bilal.qa@example.pk",
+        "notes": "",
+        "phone": "03001234567",
+        "address": "House 18, Street 4, DHA Phase 5",
+        "fullName": "Bilal QA",
+        "promoCode": "",
+        "postalCode": "54792",
+        "paymentMethod": "COD"
+      },
+      "items": [
+        {
+          "key": "zrv-kora::kora-clay::L",
+          "sku": "ZRV-KORA-TER",
+          "size": "L",
+          "category": "Heavyweight",
+          "imageUrl": "/src/assets/images/hoodie_kora_clay_1795369647637.jpg",
+          "pricePkr": 9800,
+          "quantity": 1,
+          "colorName": "Terracotta / Clay",
+          "productId": "zrv-kora",
+          "variantId": "kora-clay",
+          "productName": "Kora"
+        }
+      ],
+      "subtotalPkr": 9800,
+      "shippingPkr": 350,
+      "totalPkr": 10150,
+      "trackingToken": "a71d453556e37a1e9c515e9b91aa2c51",
+      "statusHistory": [
+        {
+          "at": "2026-11-29T14:07:22.724Z",
+          "note": "Order placed via ZORVIQUE checkout",
+          "actor": "customer",
+          "status": "Pending"
+        },
+        {
+          "status": "Cancelled",
+          "at": "2026-11-29T14:07:25.191Z",
+          "actor": "customer",
+          "note": "Cancelled by customer"
+        }
+      ],
+      "cancelledAt": "2026-11-29T14:07:25.191Z",
+      "cancelledBy": "customer",
+      "cancellationReason": "Cancelled by customer",
+      "stockRestored": true
+    },
+    {
+      "id": "ord-mx1wv2e0",
+      "orderNumber": "ZRV-1047",
+      "createdAt": "2026-11-29T14:04:50.52+00:00",
       "status": "Pending",
       "customer": {
-        "fullName": "Bilal Ahmed",
-        "phone": "03001234567",
-        "email": "bilal@zorvique.pk",
         "city": "Lahore",
-        "address": "House 22, Street 9, Gulberg II",
+        "email": "bilal-qa@example.pk",
+        "notes": "",
+        "phone": "03001234567",
+        "address": "House 12, Street 4, DHA Phase 5",
+        "fullName": "Bilal QA",
+        "promoCode": "",
+        "postalCode": "54792",
+        "paymentMethod": "COD"
+      },
+      "items": [
+        {
+          "key": "zrv-kora::kora-clay::M",
+          "sku": "ZRV-KORA-TER",
+          "size": "M",
+          "category": "Heavyweight",
+          "imageUrl": "/src/assets/images/hoodie_kora_clay_1795369647637.jpg",
+          "pricePkr": 9800,
+          "quantity": 1,
+          "colorName": "Terracotta / Clay",
+          "productId": "zrv-kora",
+          "variantId": "kora-clay",
+          "productName": "Kora"
+        }
+      ],
+      "subtotalPkr": 9800,
+      "shippingPkr": 350,
+      "totalPkr": 10150,
+      "trackingToken": "9330bc75509571e0c374d92b93174c69",
+      "statusHistory": [
+        {
+          "at": "2026-11-29T14:04:50.520Z",
+          "note": "Order placed via ZORVIQUE checkout",
+          "actor": "customer",
+          "status": "Pending"
+        }
+      ]
+    },
+    {
+      "id": "ord-mx1wtqmf",
+      "orderNumber": "ZRV-1046",
+      "createdAt": "2026-11-29T14:03:48.615+00:00",
+      "status": "Pending",
+      "customer": {
+        "city": "Lahore",
+        "email": "bilal-qa@example.pk",
+        "notes": "",
+        "phone": "03001234567",
+        "address": "House 12, Street 4, DHA Phase 5",
+        "fullName": "Bilal QA",
+        "promoCode": "",
+        "postalCode": "54792",
+        "paymentMethod": "COD"
+      },
+      "items": [
+        {
+          "key": "zrv-kora::kora-clay::M",
+          "sku": "ZRV-KORA-TER",
+          "size": "M",
+          "category": "Heavyweight",
+          "imageUrl": "/src/assets/images/hoodie_kora_clay_1795369647637.jpg",
+          "pricePkr": 9800,
+          "quantity": 1,
+          "colorName": "Terracotta / Clay",
+          "productId": "zrv-kora",
+          "variantId": "kora-clay",
+          "productName": "Kora"
+        }
+      ],
+      "subtotalPkr": 9800,
+      "shippingPkr": 350,
+      "totalPkr": 10150,
+      "trackingToken": "4b6e5a69d5f7819c17da414f86d4148f",
+      "statusHistory": [
+        {
+          "at": "2026-11-29T14:03:48.615Z",
+          "note": "Order placed via ZORVIQUE checkout",
+          "actor": "customer",
+          "status": "Pending"
+        }
+      ]
+    },
+    {
+      "id": "ord-mx1w2o2s",
+      "orderNumber": "ZRV-1045",
+      "createdAt": "2026-11-29T13:42:45.603+00:00",
+      "status": "Cancelled",
+      "customer": {
+        "city": "Lahore",
+        "email": "qa@zorvique.pk",
+        "notes": "",
+        "phone": "03001234567",
+        "address": "House 12 Block B Gulberg III",
+        "fullName": "Zorvique QA Test",
+        "promoCode": "",
         "postalCode": "54660",
-        "paymentMethod": "COD",
-        "notes": ""
+        "paymentMethod": "COD"
+      },
+      "items": [
+        {
+          "key": "zrv-onyx::dune-clay::L",
+          "size": "L",
+          "category": "Oversized",
+          "imageUrl": "/src/assets/images/hoodie_kora_clay_1795369647637.jpg",
+          "pricePkr": 9400,
+          "quantity": 1,
+          "colorName": "Terracotta / Clay",
+          "productId": "zrv-onyx",
+          "variantId": "dune-clay",
+          "productName": "Dune",
+          "compareAtPkr": 10800
+        }
+      ],
+      "subtotalPkr": 9400,
+      "shippingPkr": 350,
+      "totalPkr": 9750,
+      "trackingToken": "760ad7ab250a5ea909437a957f3290e6",
+      "cancelledAt": "2026-11-29T13:43:04.955Z",
+      "cancelledBy": "customer",
+      "cancellationReason": "QA automated verification test",
+      "stockRestored": true,
+      "statusHistory": [
+        {
+          "at": "2026-11-29T13:42:45.603Z",
+          "note": "Order placed via ZORVIQUE checkout",
+          "actor": "customer",
+          "status": "Pending"
+        },
+        {
+          "at": "2026-11-29T13:43:04.955Z",
+          "note": "QA automated verification test",
+          "actor": "customer",
+          "status": "Cancelled"
+        }
+      ]
+    },
+    {
+      "id": "ord-mx1v0yzq",
+      "orderNumber": "ZRV-1044",
+      "createdAt": "2026-11-29T13:13:26.822+00:00",
+      "status": "Delivered",
+      "customer": {
+        "city": "Lahore",
+        "email": "zafaru4545@gmail.com",
+        "notes": "",
+        "phone": "03084540977",
+        "address": "islam Street",
+        "fullName": "Zafar Ali",
+        "promoCode": "",
+        "postalCode": "54000",
+        "paymentMethod": "COD"
+      },
+      "items": [
+        {
+          "key": "zrv-mx1uypxm::var-mx1uyp18::XL",
+          "size": "XL",
+          "category": "Essential",
+          "imageUrl": "https://ovlxgmzchltegcbuqflf.supabase.co/storage/v1/object/public/cb364620-589f-4129-a065-9392761d6a88/uploads/zrv-mx1usihy-f6539f52.jpg",
+          "pricePkr": 2900,
+          "quantity": 1,
+          "colorName": "BLUE/RED/WHITE",
+          "productId": "zrv-mx1uypxm",
+          "variantId": "var-mx1uyp18",
+          "productName": "Women's Stitched Fleece Printed Fleece Jacket"
+        }
+      ],
+      "subtotalPkr": 2900,
+      "shippingPkr": 350,
+      "totalPkr": 3250
+    },
+    {
+      "id": "ord-mws4zyjo",
+      "orderNumber": "ZRV-1043",
+      "createdAt": "2026-11-22T17:54:53.988+00:00",
+      "status": "Pending",
+      "customer": {
+        "city": "Lahore",
+        "email": "bilal@zorvique.pk",
+        "notes": "",
+        "phone": "03001234567",
+        "address": "House 22, Street 9, Gulberg II",
+        "fullName": "Bilal Ahmed",
+        "postalCode": "54660",
+        "paymentMethod": "COD"
       },
       "items": [
         {
           "key": "zrv-vesper::vesper-obsidian::L",
-          "productId": "zrv-vesper",
-          "productName": "Vesper",
-          "category": "Zip-Up",
-          "variantId": "vesper-obsidian",
-          "colorName": "Obsidian / Matte",
-          "imageUrl": "/src/assets/images/hoodie_vesper_obsidian_1795369647720.jpg",
           "size": "L",
+          "category": "Zip-Up",
+          "imageUrl": "/src/assets/images/hoodie_vesper_obsidian_1795369647720.jpg",
           "pricePkr": 11400,
-          "quantity": 1
+          "quantity": 1,
+          "colorName": "Obsidian / Matte",
+          "productId": "zrv-vesper",
+          "variantId": "vesper-obsidian",
+          "productName": "Vesper"
+        }
+      ],
+      "subtotalPkr": 11400,
+      "shippingPkr": 350,
+      "totalPkr": 11750
+    },
+    {
+      "id": "ord-1042",
+      "orderNumber": "ZRV-1042",
+      "createdAt": "2026-11-21T09:15:00+00:00",
+      "status": "Confirmed",
+      "customer": {
+        "city": "Islamabad",
+        "email": "zainab.raza@example.pk",
+        "phone": "03215569012",
+        "address": "Apartment 12, Street 18, Sector F-7/2",
+        "fullName": "Zainab Raza",
+        "postalCode": "44000",
+        "paymentMethod": "COD"
+      },
+      "items": [
+        {
+          "key": "zrv-vesper::vesper-obsidian::M",
+          "size": "M",
+          "category": "Zip-Up",
+          "imageUrl": "/src/assets/images/hoodie_vesper_obsidian_1795369647720.jpg",
+          "pricePkr": 11400,
+          "quantity": 1,
+          "colorName": "Obsidian / Matte",
+          "productId": "zrv-vesper",
+          "variantId": "vesper-obsidian",
+          "productName": "Vesper"
         }
       ],
       "subtotalPkr": 11400,
@@ -480,78 +843,46 @@
     {
       "id": "ord-1041",
       "orderNumber": "ZRV-1041",
-      "createdAt": "2026-11-20T14:22:00.000Z",
+      "createdAt": "2026-11-20T14:22:00+00:00",
       "status": "Dispatched",
       "customer": {
-        "fullName": "Hamza Tariq",
-        "phone": "03004128890",
-        "email": "hamza.tariq@example.pk",
         "city": "Lahore",
+        "email": "hamza.tariq@example.pk",
+        "phone": "03004128890",
         "address": "House 48-B, Block K, Gulberg III",
+        "fullName": "Hamza Tariq",
         "postalCode": "54660",
         "paymentMethod": "COD"
       },
       "items": [
         {
           "key": "zrv-kora::kora-chalk::L",
-          "productId": "zrv-kora",
-          "productName": "Kora",
-          "category": "Heavyweight",
-          "variantId": "kora-chalk",
-          "colorName": "Chalk / Raw",
-          "imageUrl": "/src/assets/images/hoodie_kora_chalk_1795369647536.jpg",
           "size": "L",
+          "category": "Heavyweight",
+          "imageUrl": "/src/assets/images/hoodie_kora_chalk_1795369647536.jpg",
           "pricePkr": 9800,
-          "quantity": 1
+          "quantity": 1,
+          "colorName": "Chalk / Raw",
+          "productId": "zrv-kora",
+          "variantId": "kora-chalk",
+          "productName": "Kora"
         },
         {
           "key": "zrv-drift::drift-cobalt::L",
-          "productId": "zrv-drift",
-          "productName": "Drift",
-          "category": "Essential",
-          "variantId": "drift-cobalt",
-          "colorName": "Indus / Cobalt",
-          "imageUrl": "/src/assets/images/hoodie_drift_cobalt_1795369648190.jpg",
           "size": "L",
+          "category": "Essential",
+          "imageUrl": "/src/assets/images/hoodie_drift_cobalt_1795369648190.jpg",
           "pricePkr": 8600,
-          "quantity": 1
+          "quantity": 1,
+          "colorName": "Indus / Cobalt",
+          "productId": "zrv-drift",
+          "variantId": "drift-cobalt",
+          "productName": "Drift"
         }
       ],
       "subtotalPkr": 18400,
       "shippingPkr": 0,
       "totalPkr": 18400
-    },
-    {
-      "id": "ord-1042",
-      "orderNumber": "ZRV-1042",
-      "createdAt": "2026-11-21T09:15:00.000Z",
-      "status": "Confirmed",
-      "customer": {
-        "fullName": "Zainab Raza",
-        "phone": "03215569012",
-        "email": "zainab.raza@example.pk",
-        "city": "Islamabad",
-        "address": "Apartment 12, Street 18, Sector F-7/2",
-        "postalCode": "44000",
-        "paymentMethod": "COD"
-      },
-      "items": [
-        {
-          "key": "zrv-vesper::vesper-obsidian::M",
-          "productId": "zrv-vesper",
-          "productName": "Vesper",
-          "category": "Zip-Up",
-          "variantId": "vesper-obsidian",
-          "colorName": "Obsidian / Matte",
-          "imageUrl": "/src/assets/images/hoodie_vesper_obsidian_1795369647720.jpg",
-          "size": "M",
-          "pricePkr": 11400,
-          "quantity": 1
-        }
-      ],
-      "subtotalPkr": 11400,
-      "shippingPkr": 350,
-      "totalPkr": 11750
     }
   ],
   "subscribers": [],
@@ -585,6 +916,7 @@
     "atelierDetailImage": "/src/assets/images/hoodie_onyx_sand_1795369647003.jpg",
     "freeShippingThresholdPkr": 12000,
     "standardShippingPkr": 350,
+    "lowStockThreshold": 5,
     "deliveryEstimateText": "Estimated delivery: 2–4 working days via Leopards / TCS.",
     "returnPolicyText": "Unworn with tags, instant size swap",
     "promoCode": "ZORVIQUE15",
@@ -599,5 +931,18 @@
     "supportHours": "Mon to Sat, 10 am to 7 pm PKT",
     "footerTagline": "Minimalist heavyweight hoodies designed in Lahore and crafted in Faisalabad, Pakistan.",
     "footerCopyright": "© 2026 ZORVIQUE Apparel Pvt. Designed in Lahore. Crafted in Faisalabad."
+  },
+  "customers": [
+    {
+      "id": "cust-mx1wpkao-488648",
+      "email": "qa-1795960833135@zorvique.test",
+      "fullName": "Ayesha QA",
+      "salt": "0771f5f3ee6a7a4d66b9f9308b1eef8d",
+      "passwordHash": "f26f8b8a6a24db3cfa9369db29d192f875e859aae801f9bcdef4913de49a1306e52f47f0df731dce85be97cfc1d167edbcaee27a3661aa0069b0e9da095928a9",
+      "createdAt": "2026-11-29T14:00:33.792Z"
+    }
+  ],
+  "wishlists": {
+    "cust-mx1wpkao-488648": []
   }
 }

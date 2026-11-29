@@ -59,7 +59,7 @@ export const Footer: React.FC<FooterProps> = ({
             <p className="text-[12px] text-[#9A9A92] mt-1">Standard 2–4 working days nationwide</p>
           </div>
           <div>
-            <h3 className="text-[14px] font-semibold text-[#FFFFFF]">14-day easy returns</h3>
+            <h3 className="text-[14px] font-semibold text-[#FFFFFF]">7-day easy returns</h3>
             <p className="text-[12px] text-[#9A9A92] mt-1">{settings.returnPolicyText}</p>
           </div>
           <div>

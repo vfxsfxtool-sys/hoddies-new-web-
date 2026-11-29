@@ -1,6 +1,11 @@
 import React, { useState } from 'react';
 import { DEFAULT_STORE_SETTINGS } from '../lib/catalog';
-import { formatPKR } from '../lib/commerce';
+import {
+  formatPKR,
+  getDefaultVariant,
+  getEffectiveVariantPricing,
+  getVariantImages,
+} from '../lib/commerce';
 import { HoodieProduct, StoreSettings } from '../lib/types';
 import { SafeImage } from './SafeImage';
 
@@ -48,7 +53,12 @@ export const CraftBreakdownSection: React.FC<CraftBreakdownSectionProps> = ({
   if (!featured) return null;
 
   const activeVariant =
-    featured.variants.find((v) => v.id === selectedVariantId) || featured.variants[0];
+    featured.variants.find((v) => v.id === selectedVariantId) ||
+    getDefaultVariant(featured) ||
+    featured.variants[0];
+  const activePricing = getEffectiveVariantPricing(featured, activeVariant);
+  const activeVariantImage =
+    getVariantImages(activeVariant, featured)[0] || activeVariant?.imageUrl || '';
 
   return (
     <section
@@ -100,7 +110,7 @@ export const CraftBreakdownSection: React.FC<CraftBreakdownSectionProps> = ({
           <div className="lg:col-span-6 flex items-center justify-center">
             <div className="relative w-full max-w-[460px] aspect-square rounded-3xl overflow-hidden bg-[#EFEFEA] border border-[#E5E5DF]">
               <SafeImage
-                src={activeVariant?.imageUrl || ''}
+                src={activeVariantImage}
                 alt={`ZORVIQUE ${featured.name} in ${activeVariant?.colorName}`}
                 loading="lazy"
                 className="w-full h-full object-cover"
@@ -163,7 +173,7 @@ export const CraftBreakdownSection: React.FC<CraftBreakdownSectionProps> = ({
             </div>
 
             <p className="text-[13px] text-[#52524E] leading-relaxed">
-              Free nationwide shipping over {formatPKR(settings.freeShippingThresholdPkr)}, Cash on Delivery across Pakistan, and 14-day hassle-free exchanges.
+              Free nationwide shipping over {formatPKR(settings.freeShippingThresholdPkr)}, Cash on Delivery across Pakistan, and 7-day hassle-free exchanges.
             </p>
 
             <div className="flex flex-col gap-2.5">
@@ -173,7 +183,7 @@ export const CraftBreakdownSection: React.FC<CraftBreakdownSectionProps> = ({
                 className="w-full flex items-center justify-between px-5 py-3.5 text-[13px] font-semibold bg-[#111111] text-[#F7F7F5] rounded-full hover:bg-[#2A2A27] transition-colors"
               >
                 <span>Shop The {featured.name}</span>
-                <span className="font-mono tabular-nums">{formatPKR(featured.pricePkr)}</span>
+                <span className="font-mono tabular-nums">{formatPKR(activePricing.pricePkr)}</span>
               </button>
               <button
                 type="button"

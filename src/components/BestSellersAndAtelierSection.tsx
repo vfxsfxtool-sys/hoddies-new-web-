@@ -8,6 +8,8 @@ import { SafeImage } from './SafeImage';
 interface BestSellersAndAtelierSectionProps {
   hoodies: HoodieProduct[];
   settings?: StoreSettings;
+  wishlistIds?: Set<string>;
+  onToggleWishlist?: (product: HoodieProduct) => void;
   onSelectProduct: (product: HoodieProduct) => void;
   onSeeAll: () => void;
 }
@@ -15,6 +17,8 @@ interface BestSellersAndAtelierSectionProps {
 export const BestSellersAndAtelierSection: React.FC<BestSellersAndAtelierSectionProps> = ({
   hoodies,
   settings = DEFAULT_STORE_SETTINGS,
+  wishlistIds,
+  onToggleWishlist,
   onSelectProduct,
   onSeeAll,
 }) => {
@@ -26,7 +30,7 @@ export const BestSellersAndAtelierSection: React.FC<BestSellersAndAtelierSection
     { label: 'KNITTED IN FAISALABAD, PAKISTAN', img: CAMPAIGN_IMAGES.vesperObsidian },
     { label: '480–520 GSM COMBED COTTON', img: CAMPAIGN_IMAGES.monolithSlate },
     { label: 'CASH ON DELIVERY NATIONWIDE', img: CAMPAIGN_IMAGES.koraClay },
-    { label: '14-DAY EASY EXCHANGES', img: CAMPAIGN_IMAGES.koraMoss },
+    { label: '7-DAY EASY EXCHANGES', img: CAMPAIGN_IMAGES.koraMoss },
   ];
 
   return (
@@ -65,6 +69,8 @@ export const BestSellersAndAtelierSection: React.FC<BestSellersAndAtelierSection
                 <ProductCard
                   key={product.id}
                   product={product}
+                  wishlisted={wishlistIds?.has(product.id) ?? false}
+                  onToggleWishlist={onToggleWishlist}
                   onSelect={onSelectProduct}
                 />
               ))}

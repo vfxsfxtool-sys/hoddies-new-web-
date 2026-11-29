@@ -7,6 +7,8 @@ import { ProductCard } from './ProductCard';
 interface CatalogPageProps {
   hoodies: HoodieProduct[];
   initialCategory: HoodieCategory | 'All';
+  wishlistIds?: Set<string>;
+  onToggleWishlist?: (product: HoodieProduct) => void;
   onSelectProduct: (product: HoodieProduct) => void;
   onBackHome: () => void;
 }
@@ -24,6 +26,8 @@ const SIZES: Array<HoodieSize | 'All'> = ['All', 'XS', 'S', 'M', 'L', 'XL', 'XXL
 export const CatalogPage: React.FC<CatalogPageProps> = ({
   hoodies,
   initialCategory,
+  wishlistIds,
+  onToggleWishlist,
   onSelectProduct,
   onBackHome,
 }) => {
@@ -178,6 +182,8 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
               <ProductCard
                 key={product.id}
                 product={product}
+                wishlisted={wishlistIds?.has(product.id) ?? false}
+                onToggleWishlist={onToggleWishlist}
                 onSelect={onSelectProduct}
               />
             ))}

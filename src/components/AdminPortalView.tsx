@@ -11,6 +11,7 @@ import {
   Lock,
   LogOut,
   Mail,
+  MessageCircle,
   Pencil,
   Plus,
   RefreshCw,
@@ -25,7 +26,19 @@ import {
   X,
 } from 'lucide-react';
 import { CAMPAIGN_IMAGES, DEFAULT_STORE_SETTINGS } from '../lib/catalog';
-import { computeAdminStats, formatPKR, isLowStockProduct } from '../lib/commerce';
+import {
+  buildAdminOrderWhatsAppUrl,
+  computeAdminStats,
+  formatPKR,
+  getDefaultVariant,
+  getEffectiveVariantPricing,
+  getPrimaryProductImage,
+  getProductVideos,
+  getTotalProductStock,
+  hasVariantLevelStock,
+  hasVariantSizeInventory,
+  isLowStockProduct,
+} from '../lib/commerce';
 import {
   HeroCollection,
   HoodieCategory,
@@ -34,6 +47,8 @@ import {
   OrderStatus,
   StoreSettings,
 } from '../lib/types';
+import { AdminOrderDetailModal } from './AdminOrderDetailModal';
+import { AdminProductFormModal } from './AdminProductFormModal';
 import { SafeImage } from './SafeImage';
 
 interface AdminPortalViewProps {
@@ -47,7 +62,11 @@ interface AdminPortalViewProps {
   settings: StoreSettings;
   onBackHome: () => void;
   onSyncStore: () => Promise<void>;
-  onUpdateOrderStatus: (orderId: string, status: OrderStatus) => Promise<void>;
+  onUpdateOrderStatus: (
+    orderId: string,
+    status: OrderStatus,
+    cancellationReason?: string
+  ) => Promise<void>;
   onCreateProduct: (input: Partial<HoodieProduct>) => Promise<HoodieProduct | void>;
   onUpdateProduct: (productId: string, updates: Partial<HoodieProduct>) => Promise<void>;
   onDeleteProduct: (productId: string) => Promise<void>;
@@ -59,7 +78,13 @@ interface AdminPortalViewProps {
   onUploadMedia?: (file: File) => Promise<string>;
 }
 
-const ORDER_STATUSES: OrderStatus[] = ['Pending', 'Confirmed', 'Dispatched', 'Delivered'];
+const ORDER_STATUSES: OrderStatus[] = [
+  'Pending',
+  'Confirmed',
+  'Dispatched',
+  'Delivered',
+  'Cancelled',
+];
 const CATEGORIES: HoodieCategory[] = ['Heavyweight', 'Oversized', 'Zip-Up', 'Essential'];
 
 type AdminTab = 'dashboard' | 'products' | 'orders' | 'settings';
@@ -128,29 +153,10 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
   const [productFormOpen, setProductFormOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<HoodieProduct | null>(null);
 
-  const [formName, setFormName] = useState('');
-  const [formCategory, setFormCategory] = useState<HoodieCategory>('Heavyweight');
-  const [formCollectionId, setFormCollectionId] = useState<string>(
-    collections[0]?.id || 'col-daily-wear'
-  );
-  const [formPrice, setFormPrice] = useState('9800');
-  const [formGsm, setFormGsm] = useState('480');
-  const [formStock, setFormStock] = useState('30');
-  const [formColorName, setFormColorName] = useState('Chalk / Raw');
-  const [formImageUrl, setFormImageUrl] = useState('');
-  const [formVideoUrl, setFormVideoUrl] = useState('');
-  const [formFeaturedHero, setFormFeaturedHero] = useState(false);
-  const [formNewArrival, setFormNewArrival] = useState(true);
-  const [formBestSeller, setFormBestSeller] = useState(false);
-  const [uploadingImage, setUploadingImage] = useState(false);
-  const [uploadingVideo, setUploadingVideo] = useState(false);
-  const [formDesc, setFormDesc] = useState('');
-  const [savingProductForm, setSavingProductForm] = useState(false);
-  const [adminError, setAdminError] = useState<string | null>(null);
-
-  // Orders Filters
+  // Orders Filters & Detail Modal
   const [orderSearch, setOrderSearch] = useState('');
   const [orderStatusFilter, setOrderStatusFilter] = useState<OrderStatus | 'All'>('All');
+  const [selectedOrderDetail, setSelectedOrderDetail] = useState<OrderRecord | null>(null);
 
   // Quick Promo Voucher State (Dashboard)
   const [quickPromoCode, setQuickPromoCode] = useState(settings.promoCode);
@@ -221,13 +227,27 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
     };
   }, [adminToken]);
 
+  const lowThreshold = settings.lowStockThreshold ?? 5;
+  const hasAnyLowOrEmptySize = (prod: HoodieProduct): boolean =>
+    prod.variants.some(
+      (v) =>
+        Array.isArray(v.sizeInventory) &&
+        v.sizeInventory.some((s) => s.available && s.stock < lowThreshold)
+    );
+
   const stats = useMemo(() => computeAdminStats(hoodies, orders), [hoodies, orders]);
   const lowStockHoodies = useMemo(
-    () => hoodies.filter((h) => isLowStockProduct(h.stock)),
-    [hoodies]
+    () =>
+      hoodies.filter(
+        (h) =>
+          getTotalProductStock(h) === 0 ||
+          isLowStockProduct(getTotalProductStock(h), lowThreshold) ||
+          hasAnyLowOrEmptySize(h)
+      ),
+    [hoodies, lowThreshold]
   );
   const totalInventoryUnits = useMemo(
-    () => hoodies.reduce((sum, h) => sum + Math.max(0, h.stock), 0),
+    () => hoodies.reduce((sum, h) => sum + getTotalProductStock(h), 0),
     [hoodies]
   );
 
@@ -237,7 +257,14 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
       if (productCollectionFilter !== 'all' && product.collectionId !== productCollectionFilter) {
         return false;
       }
-      if (productStockFilter === 'low' && !isLowStockProduct(product.stock)) {
+      if (
+        productStockFilter === 'low' &&
+        !(
+          getTotalProductStock(product) === 0 ||
+          isLowStockProduct(getTotalProductStock(product), lowThreshold) ||
+          hasAnyLowOrEmptySize(product)
+        )
+      ) {
         return false;
       }
       if (!q) return true;
@@ -245,10 +272,14 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
         product.name.toLowerCase().includes(q) ||
         product.category.toLowerCase().includes(q) ||
         product.slug.toLowerCase().includes(q) ||
-        product.variants.some((v) => v.colorName.toLowerCase().includes(q))
+        product.variants.some(
+          (v) =>
+            v.colorName.toLowerCase().includes(q) ||
+            (v.sku && v.sku.toLowerCase().includes(q))
+        )
       );
     });
-  }, [hoodies, productSearch, productCollectionFilter, productStockFilter]);
+  }, [hoodies, productSearch, productCollectionFilter, productStockFilter, lowThreshold]);
 
   const filteredOrders = useMemo(() => {
     const q = orderSearch.trim().toLowerCase();
@@ -268,39 +299,11 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
 
   const openAddProductForm = () => {
     setEditingProduct(null);
-    setFormName('');
-    setFormCategory('Heavyweight');
-    setFormCollectionId(collections[0]?.id || 'col-daily-wear');
-    setFormPrice('9800');
-    setFormGsm('480');
-    setFormStock('30');
-    setFormColorName('Chalk / Raw');
-    setFormImageUrl('');
-    setFormVideoUrl('');
-    setFormFeaturedHero(false);
-    setFormNewArrival(true);
-    setFormBestSeller(false);
-    setFormDesc('');
-    setAdminError(null);
     setProductFormOpen(true);
   };
 
   const openEditProductForm = (product: HoodieProduct) => {
     setEditingProduct(product);
-    setFormName(product.name);
-    setFormCategory(product.category);
-    setFormCollectionId(product.collectionId || collections[0]?.id || 'col-daily-wear');
-    setFormPrice(String(product.pricePkr));
-    setFormGsm(String(product.gsm));
-    setFormStock(String(product.stock));
-    setFormColorName(product.variants[0]?.colorName || 'Chalk / Raw');
-    setFormImageUrl(product.variants[0]?.imageUrl || '');
-    setFormVideoUrl(product.videoUrl || '');
-    setFormFeaturedHero(product.featuredInHero);
-    setFormNewArrival(product.isNewArrival);
-    setFormBestSeller(product.isBestSeller);
-    setFormDesc(product.shortDescription);
-    setAdminError(null);
     setProductFormOpen(true);
   };
 
@@ -337,107 +340,6 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
       setAuthError('Could not connect to server.');
     } finally {
       setAuthSubmitting(false);
-    }
-  };
-
-  const handleFileUpload = async (
-    e: React.ChangeEvent<HTMLInputElement>,
-    kind: 'image' | 'video'
-  ) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file || !onUploadMedia) return;
-    setAdminError(null);
-    if (kind === 'image') setUploadingImage(true);
-    else setUploadingVideo(true);
-    try {
-      const uploadedUrl = await onUploadMedia(file);
-      if (kind === 'image') setFormImageUrl(uploadedUrl);
-      else setFormVideoUrl(uploadedUrl);
-    } catch (err) {
-      setAdminError(err instanceof Error ? err.message : `Failed to upload ${kind}.`);
-    } finally {
-      if (kind === 'image') setUploadingImage(false);
-      else setUploadingVideo(false);
-    }
-  };
-
-  const handleProductFormSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setAdminError(null);
-    if (!formName.trim() || Number(formPrice) <= 0) {
-      setAdminError('Enter a hoodie name and valid PKR price.');
-      return;
-    }
-
-    setSavingProductForm(true);
-    try {
-      if (editingProduct) {
-        const nextVariants =
-          editingProduct.variants.length > 0
-            ? editingProduct.variants.map((v, idx) =>
-                idx === 0
-                  ? {
-                      ...v,
-                      colorName: formColorName.trim() || v.colorName,
-                      imageUrl: formImageUrl || v.imageUrl,
-                    }
-                  : v
-              )
-            : [
-                {
-                  id: `var-${Date.now().toString(36)}`,
-                  colorName: formColorName.trim() || 'Chalk / Raw',
-                  swatchHex: '#EDEBE4',
-                  imageUrl: formImageUrl || CAMPAIGN_IMAGES.koraChalk,
-                },
-              ];
-
-        await onUpdateProduct(editingProduct.id, {
-          name: formName.trim(),
-          category: formCategory,
-          collectionId: formCollectionId,
-          pricePkr: Math.round(Number(formPrice)),
-          gsm: Math.round(Number(formGsm)) || 480,
-          stock: Math.max(0, Math.round(Number(formStock) || 0)),
-          featuredInHero: formFeaturedHero,
-          isNewArrival: formNewArrival,
-          isBestSeller: formBestSeller,
-          shortDescription: formDesc.trim() || editingProduct.shortDescription,
-          variants: nextVariants,
-          videoUrl: formVideoUrl.trim(),
-        });
-      } else {
-        await onCreateProduct({
-          name: formName.trim(),
-          category: formCategory,
-          collectionId: formCollectionId,
-          pricePkr: Math.round(Number(formPrice)),
-          gsm: Math.round(Number(formGsm)) || 480,
-          stock: Math.max(0, Math.round(Number(formStock) || 0)),
-          featuredInHero: formFeaturedHero,
-          isNewArrival: formNewArrival,
-          isBestSeller: formBestSeller,
-          ...(formVideoUrl.trim() ? { videoUrl: formVideoUrl.trim() } : {}),
-          shortDescription:
-            formDesc.trim() ||
-            `A ${Number(formGsm) || 480} GSM heavyweight hoodie knitted in Faisalabad.`,
-          variants: [
-            {
-              id: `var-${Date.now().toString(36)}`,
-              colorName: formColorName.trim() || 'Chalk / Raw',
-              swatchHex: '#EDEBE4',
-              imageUrl: formImageUrl || CAMPAIGN_IMAGES.koraChalk,
-            },
-          ],
-        });
-      }
-      setProductFormOpen(false);
-      setEditingProduct(null);
-    } catch (err) {
-      setAdminError(err instanceof Error ? err.message : 'Could not save hoodie.');
-    } finally {
-      setSavingProductForm(false);
     }
   };
 
@@ -939,7 +841,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                   <p className="text-[12px] text-[#8E8E87]">
                     {stats.totalSkus} SKUs ·{' '}
                     <span className={lowStockHoodies.length > 0 ? 'text-[#FCD34D] font-medium' : ''}>
-                      {lowStockHoodies.length} under 5 stock
+                      {lowStockHoodies.length} stock alert{lowStockHoodies.length === 1 ? '' : 's'}
                     </span>
                   </p>
                 </div>
@@ -954,7 +856,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                         Store Activity &amp; Inventory Watch
                       </h2>
                       <p className="text-[12px] text-[#8E8E87]">
-                        Live overview of low-stock hoodies (&lt;5 units) and recent customer orders
+                        Live overview of low-stock hoodies/sizes (&lt;{lowThreshold} units) and recent customer orders
                       </p>
                     </div>
                     <button
@@ -970,7 +872,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                     <div className="rounded-xl bg-[#241A0C] border border-[#92400E]/50 p-4 space-y-2">
                       <div className="flex items-center gap-2 text-[12px] font-semibold text-[#FCD34D]">
                         <AlertTriangle className="w-4 h-4 shrink-0" />
-                        <span>Low Stock Warning (&lt;5 remaining)</span>
+                        <span>Low / Out-of-Stock Size Warning (&lt;{lowThreshold} units)</span>
                       </div>
                       <div className="flex flex-wrap gap-2">
                         {lowStockHoodies.map((h) => (
@@ -978,7 +880,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                             key={h.id}
                             className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-mono bg-[#141413] text-[#FDE68A] border border-[#92400E]/50"
                           >
-                            {h.name}: {h.stock} left
+                            {h.name}: {getTotalProductStock(h)} total
                           </span>
                         ))}
                       </div>
@@ -1116,7 +1018,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                     {lowStockHoodies.length > 0 && (
                       <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium bg-[#33240C] text-[#FCD34D] border border-[#92400E]/60">
                         <AlertTriangle className="w-3.5 h-3.5" />
-                        {lowStockHoodies.length} low stock (&lt;5)
+                        {lowStockHoodies.length} stock alerts (&lt;{lowThreshold})
                       </span>
                     )}
                   </div>
@@ -1138,287 +1040,19 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
               </div>
 
               {/* Add / Edit Hoodie Form Panel */}
-              {productFormOpen && (
-                <form
-                  onSubmit={handleProductFormSubmit}
-                  className="bg-[#141413] rounded-2xl border border-[#2D2D2A] p-6 space-y-5"
-                >
-                  <div className="flex items-center justify-between pb-3 border-b border-[#242422]">
-                    <h2 className="font-display text-lg font-bold text-[#FFFFFF]">
-                      {editingProduct ? `Edit Hoodie · ${editingProduct.name}` : 'Add New Hoodie SKU'}
-                    </h2>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setProductFormOpen(false);
-                        setEditingProduct(null);
-                      }}
-                      className="text-[12px] text-[#A1A19A] hover:text-[#FFFFFF]"
-                    >
-                      Cancel
-                    </button>
-                  </div>
-
-                  {adminError && (
-                    <div
-                      role="alert"
-                      className="p-3 rounded-xl bg-[#3B1816] border border-[#991B1B]/60 text-[12px] text-[#FCA5A5]"
-                    >
-                      {adminError}
-                    </div>
-                  )}
-
-                  <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-                    <div>
-                      <label htmlFor="adm-name" className="block text-[12px] font-medium text-[#D4D4CE] mb-1">
-                        Silhouette Name
-                      </label>
-                      <input
-                        id="adm-name"
-                        type="text"
-                        value={formName}
-                        onChange={(e) => setFormName(e.target.value)}
-                        placeholder="e.g. Karak"
-                        className="w-full px-3.5 py-2.5 text-[13px] bg-[#1C1C1A] border border-[#2D2D2A] rounded-xl text-[#FFFFFF] focus:outline-none focus:border-[#FF7300]"
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor="adm-cat" className="block text-[12px] font-medium text-[#D4D4CE] mb-1">
-                        Category
-                      </label>
-                      <select
-                        id="adm-cat"
-                        value={formCategory}
-                        onChange={(e) => setFormCategory(e.target.value as HoodieCategory)}
-                        className="w-full px-3.5 py-2.5 text-[13px] bg-[#1C1C1A] border border-[#2D2D2A] rounded-xl text-[#FFFFFF] focus:outline-none focus:border-[#FF7300]"
-                      >
-                        {CATEGORIES.map((c) => (
-                          <option key={c} value={c}>
-                            {c}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label htmlFor="adm-col" className="block text-[12px] font-medium text-[#D4D4CE] mb-1">
-                        Collection
-                      </label>
-                      <select
-                        id="adm-col"
-                        value={formCollectionId}
-                        onChange={(e) => setFormCollectionId(e.target.value)}
-                        className="w-full px-3.5 py-2.5 text-[13px] bg-[#1C1C1A] border border-[#2D2D2A] rounded-xl text-[#FFFFFF] focus:outline-none focus:border-[#FF7300]"
-                      >
-                        {collections.map((col) => (
-                          <option key={col.id} value={col.id}>
-                            {col.name}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label htmlFor="adm-color" className="block text-[12px] font-medium text-[#D4D4CE] mb-1">
-                        Colorway Name
-                      </label>
-                      <input
-                        id="adm-color"
-                        type="text"
-                        value={formColorName}
-                        onChange={(e) => setFormColorName(e.target.value)}
-                        placeholder="e.g. Chalk / Raw"
-                        className="w-full px-3.5 py-2.5 text-[13px] bg-[#1C1C1A] border border-[#2D2D2A] rounded-xl text-[#FFFFFF] focus:outline-none focus:border-[#FF7300]"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                    <div>
-                      <label htmlFor="adm-gsm" className="block text-[12px] font-medium text-[#D4D4CE] mb-1">
-                        GSM
-                      </label>
-                      <input
-                        id="adm-gsm"
-                        type="number"
-                        min={300}
-                        max={650}
-                        value={formGsm}
-                        onChange={(e) => setFormGsm(e.target.value)}
-                        className="w-full px-3.5 py-2.5 text-[13px] font-mono bg-[#1C1C1A] border border-[#2D2D2A] rounded-xl text-[#FFFFFF] focus:outline-none focus:border-[#FF7300]"
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor="adm-price" className="block text-[12px] font-medium text-[#D4D4CE] mb-1">
-                        Price (PKR)
-                      </label>
-                      <input
-                        id="adm-price"
-                        type="number"
-                        min={1000}
-                        value={formPrice}
-                        onChange={(e) => setFormPrice(e.target.value)}
-                        className="w-full px-3.5 py-2.5 text-[13px] font-mono bg-[#1C1C1A] border border-[#2D2D2A] rounded-xl text-[#FFFFFF] focus:outline-none focus:border-[#FF7300]"
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor="adm-stock" className="block text-[12px] font-medium text-[#D4D4CE] mb-1">
-                        Stock Units
-                      </label>
-                      <input
-                        id="adm-stock"
-                        type="number"
-                        min={0}
-                        value={formStock}
-                        onChange={(e) => setFormStock(e.target.value)}
-                        className="w-full px-3.5 py-2.5 text-[13px] font-mono bg-[#1C1C1A] border border-[#2D2D2A] rounded-xl text-[#FFFFFF] focus:outline-none focus:border-[#FF7300]"
-                      />
-                    </div>
-                  </div>
-
-                  {/* Picture & Video Uploads */}
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div className="p-4 rounded-xl bg-[#1C1C1A] border border-[#2D2D2A] space-y-2.5">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[12px] font-semibold text-[#F5F5F2] inline-flex items-center gap-1.5">
-                          <ImagePlus className="w-4 h-4 text-[#FF7300]" />
-                          Product Photo (JPG / PNG / WebP)
-                        </span>
-                        {formImageUrl && (
-                          <button
-                            type="button"
-                            onClick={() => setFormImageUrl('')}
-                            aria-label="Remove product photo"
-                            className="text-[#A1A19A] hover:text-[#FCA5A5]"
-                          >
-                            <X className="w-4 h-4" />
-                          </button>
-                        )}
-                      </div>
-                      {formImageUrl && (
-                        <div className="w-24 h-24 rounded-xl overflow-hidden border border-[#2D2D2A] bg-[#0B0B0A]">
-                          <SafeImage
-                            src={formImageUrl}
-                            alt="Uploaded product preview"
-                            className="w-full h-full object-cover"
-                          />
-                        </div>
-                      )}
-                      <label className="block">
-                        <span className="sr-only">Upload product photo</span>
-                        <input
-                          id="adm-photo-upload"
-                          type="file"
-                          accept="image/jpeg,image/png,image/webp"
-                          disabled={uploadingImage}
-                          onChange={(e) => void handleFileUpload(e, 'image')}
-                          className="block w-full text-[12px] text-[#A1A19A] file:mr-3 file:py-1.5 file:px-3.5 file:rounded-full file:border-0 file:text-[11px] file:font-bold file:bg-[#FF7300] file:text-[#0D0D0C] hover:file:bg-[#FF851F] cursor-pointer"
-                        />
-                      </label>
-                      {uploadingImage && (
-                        <p className="text-[11px] text-[#FF9D4D]">Uploading photo...</p>
-                      )}
-                    </div>
-
-                    <div className="p-4 rounded-xl bg-[#1C1C1A] border border-[#2D2D2A] space-y-2.5">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[12px] font-semibold text-[#F5F5F2] inline-flex items-center gap-1.5">
-                          <Video className="w-4 h-4 text-[#FF7300]" />
-                          Product Video (MP4 / WebM / MOV)
-                        </span>
-                        {formVideoUrl && (
-                          <button
-                            type="button"
-                            onClick={() => setFormVideoUrl('')}
-                            aria-label="Remove product video"
-                            className="text-[#A1A19A] hover:text-[#FCA5A5]"
-                          >
-                            <X className="w-4 h-4" />
-                          </button>
-                        )}
-                      </div>
-                      {formVideoUrl && (
-                        <video
-                          src={formVideoUrl}
-                          controls
-                          muted
-                          className="w-full h-24 rounded-xl object-cover bg-black border border-[#2D2D2A]"
-                        />
-                      )}
-                      <label className="block">
-                        <span className="sr-only">Upload product video</span>
-                        <input
-                          id="adm-video-upload"
-                          type="file"
-                          accept="video/mp4,video/webm,video/quicktime"
-                          disabled={uploadingVideo}
-                          onChange={(e) => void handleFileUpload(e, 'video')}
-                          className="block w-full text-[12px] text-[#A1A19A] file:mr-3 file:py-1.5 file:px-3.5 file:rounded-full file:border-0 file:text-[11px] file:font-bold file:bg-[#FF7300] file:text-[#0D0D0C] hover:file:bg-[#FF851F] cursor-pointer"
-                        />
-                      </label>
-                      {uploadingVideo && (
-                        <p className="text-[11px] text-[#FF9D4D]">Uploading video...</p>
-                      )}
-                    </div>
-                  </div>
-
-                  <div>
-                    <label htmlFor="adm-desc" className="block text-[12px] font-medium text-[#D4D4CE] mb-1">
-                      Short Editorial Note
-                    </label>
-                    <textarea
-                      id="adm-desc"
-                      rows={2}
-                      value={formDesc}
-                      onChange={(e) => setFormDesc(e.target.value)}
-                      placeholder="480 GSM loop-back French terry knitted in Faisalabad..."
-                      className="w-full px-3.5 py-2.5 text-[13px] bg-[#1C1C1A] border border-[#2D2D2A] rounded-xl text-[#FFFFFF] focus:outline-none focus:border-[#FF7300]"
-                    />
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-4 pt-2">
-                    <div className="flex flex-wrap items-center gap-4 text-[12px] text-[#D4D4CE]">
-                      <label className="inline-flex items-center gap-2 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={formNewArrival}
-                          onChange={(e) => setFormNewArrival(e.target.checked)}
-                          className="accent-[#FF7300]"
-                        />
-                        <span>New Arrival</span>
-                      </label>
-                      <label className="inline-flex items-center gap-2 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={formBestSeller}
-                          onChange={(e) => setFormBestSeller(e.target.checked)}
-                          className="accent-[#FF7300]"
-                        />
-                        <span>Best Seller</span>
-                      </label>
-                      <label className="inline-flex items-center gap-2 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={formFeaturedHero}
-                          onChange={(e) => setFormFeaturedHero(e.target.checked)}
-                          className="accent-[#FF7300]"
-                        />
-                        <span>Hero Eligible</span>
-                      </label>
-                    </div>
-
-                    <button
-                      type="submit"
-                      disabled={savingProductForm || uploadingImage || uploadingVideo}
-                      className="px-6 py-2.5 text-[13px] font-bold bg-[#FF7300] text-[#0D0D0C] rounded-full hover:bg-[#FF851F] disabled:opacity-60 transition-colors"
-                    >
-                      {savingProductForm
-                        ? 'Saving...'
-                        : editingProduct
-                          ? 'Save Hoodie Changes'
-                          : 'Publish to Storefront'}
-                    </button>
-                  </div>
-                </form>
-              )}
+              <AdminProductFormModal
+                open={productFormOpen}
+                editingProduct={editingProduct}
+                collections={collections}
+                lowStockThreshold={lowThreshold}
+                onClose={() => {
+                  setProductFormOpen(false);
+                  setEditingProduct(null);
+                }}
+                onCreateProduct={onCreateProduct}
+                onUpdateProduct={onUpdateProduct}
+                onUploadMedia={onUploadMedia}
+              />
 
               {/* Search & Filter Toolbar (Matching Reference Console) */}
               <div className="bg-[#141413] rounded-2xl border border-[#262624] p-3 flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
@@ -1428,7 +1062,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                     type="text"
                     value={productSearch}
                     onChange={(e) => setProductSearch(e.target.value)}
-                    placeholder="Search by name, category, or colorway..."
+                    placeholder="Search by name, SKU, category, or colorway..."
                     className="w-full pl-10 pr-4 py-2 text-[13px] bg-[#1C1C1A] border border-[#2B2B28] rounded-xl text-[#FFFFFF] placeholder:text-[#6E6E68] focus:outline-none focus:border-[#FF7300]"
                   />
                 </div>
@@ -1439,7 +1073,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                   className="px-3.5 py-2 text-[13px] bg-[#1C1C1A] border border-[#2B2B28] rounded-xl text-[#FFFFFF] focus:outline-none focus:border-[#FF7300]"
                 >
                   <option value="all">All Stock Levels</option>
-                  <option value="low">Low Stock (&lt;5)</option>
+                  <option value="low">Low / Out-of-Stock (&lt;{lowThreshold})</option>
                 </select>
                 <select
                   aria-label="Filter by collection"
@@ -1463,8 +1097,41 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                     key={product.id}
                     product={product}
                     collections={collections}
+                    lowStockThreshold={lowThreshold}
                     onSave={async (pricePkr, stock, collectionId) => {
-                      await onUpdateProduct(product.id, { pricePkr, stock, collectionId });
+                      const currentTotal = getTotalProductStock(product);
+                      const updates: Partial<HoodieProduct> = {
+                        pricePkr,
+                        stock,
+                        collectionId,
+                      };
+                      if (
+                        hasVariantLevelStock(product) &&
+                        stock !== currentTotal &&
+                        product.variants.length > 0
+                      ) {
+                        const def = getDefaultVariant(product) || product.variants[0];
+                        const diff = stock - currentTotal;
+                        const nextVariants = product.variants.map((v) => {
+                          if (v.id !== def.id) return v;
+                          if (hasVariantSizeInventory(v)) {
+                            const updatedSizeInv = v.sizeInventory!.map((s, idx) =>
+                              idx === 0 && s.available
+                                ? { ...s, stock: Math.max(0, s.stock + diff) }
+                                : s
+                            );
+                            const vStock = updatedSizeInv.reduce(
+                              (sum, s) => (s.available ? sum + s.stock : sum),
+                              0
+                            );
+                            return { ...v, sizeInventory: updatedSizeInv, stock: vStock };
+                          }
+                          return { ...v, stock: Math.max(0, (v.stock ?? 0) + diff) };
+                        });
+                        updates.variants = nextVariants;
+                        updates.stock = getTotalProductStock({ ...product, variants: nextVariants });
+                      }
+                      await onUpdateProduct(product.id, updates);
                     }}
                     onEdit={() => openEditProductForm(product)}
                     onDelete={() => onDeleteProduct(product.id)}
@@ -1484,6 +1151,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                   </h1>
                   <p className="text-[13px] text-[#8E8E87] mt-1 font-mono tabular-nums">
                     {orders.length} total orders · {stats.pendingOrders} awaiting dispatch
+                    {stats.cancelledOrders > 0 ? ` · ${stats.cancelledOrders} cancelled` : ''}
                   </p>
                 </div>
 
@@ -1526,54 +1194,92 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                         <th className="py-3.5 px-4">City</th>
                         <th className="py-3.5 px-4">Payment</th>
                         <th className="py-3.5 px-4">Total</th>
-                        <th className="py-3.5 px-6">Status</th>
+                        <th className="py-3.5 px-6">Status &amp; Actions</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#242422] text-[13px]">
-                      {filteredOrders.map((order) => (
-                        <tr key={order.id} className="hover:bg-[#1A1A18]">
-                          <td className="py-3.5 px-6 font-mono font-semibold text-[#FFFFFF]">
-                            {order.orderNumber}
-                          </td>
-                          <td className="py-3.5 px-4">
-                            <p className="font-medium text-[#FFFFFF]">{order.customer.fullName}</p>
-                            <p className="text-[11px] text-[#8E8E87] font-mono">
-                              {order.customer.phone}
-                            </p>
-                          </td>
-                          <td className="py-3.5 px-4 text-[#D4D4CE]">{order.customer.city}</td>
-                          <td className="py-3.5 px-4 text-[#D4D4CE]">
-                            <span>{order.customer.paymentMethod}</span>
-                            {order.promoCode && (
-                              <span className="ml-2 px-1.5 py-0.5 text-[10px] font-mono rounded bg-[#271B10] text-[#FF9D4D]">
-                                {order.promoCode}
-                              </span>
-                            )}
-                          </td>
-                          <td className="py-3.5 px-4 font-mono tabular-nums font-semibold text-[#FFFFFF]">
-                            {formatPKR(order.totalPkr)}
-                          </td>
-                          <td className="py-3.5 px-6">
-                            <label htmlFor={`status-${order.id}`} className="sr-only">
-                              Status for {order.orderNumber}
-                            </label>
-                            <select
-                              id={`status-${order.id}`}
-                              value={order.status}
-                              onChange={(e) =>
-                                onUpdateOrderStatus(order.id, e.target.value as OrderStatus)
-                              }
-                              className="px-3 py-1.5 text-[12px] font-medium bg-[#1C1C1A] border border-[#2D2D2A] rounded-lg text-[#FFFFFF] focus:outline-none focus:border-[#FF7300]"
-                            >
-                              {ORDER_STATUSES.map((st) => (
-                                <option key={st} value={st}>
-                                  {st}
-                                </option>
-                              ))}
-                            </select>
-                          </td>
-                        </tr>
-                      ))}
+                      {filteredOrders.map((order) => {
+                        const whatsappUrl = buildAdminOrderWhatsAppUrl(
+                          order.customer.phone,
+                          order.orderNumber
+                        );
+                        return (
+                          <tr key={order.id} className="hover:bg-[#1A1A18]">
+                            <td className="py-3.5 px-6 font-mono font-semibold text-[#FFFFFF]">
+                              <button
+                                type="button"
+                                onClick={() => setSelectedOrderDetail(order)}
+                                className="hover:text-[#FF9D4D] underline underline-offset-4 decoration-[#44443F] text-left"
+                              >
+                                {order.orderNumber}
+                              </button>
+                            </td>
+                            <td className="py-3.5 px-4">
+                              <p className="font-medium text-[#FFFFFF]">{order.customer.fullName}</p>
+                              <div className="flex flex-wrap items-center gap-2 mt-0.5">
+                                <span className="text-[11px] text-[#A1A19A] font-mono">
+                                  {order.customer.phone}
+                                </span>
+                                <a
+                                  href={whatsappUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  aria-label={`Contact ${order.customer.fullName} on WhatsApp about ${order.orderNumber}`}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-bold rounded-full bg-[#25D366] text-[#0B1410] hover:bg-[#20BD5A] transition-colors"
+                                >
+                                  <MessageCircle className="w-3 h-3" />
+                                  <span>WhatsApp</span>
+                                </a>
+                              </div>
+                            </td>
+                            <td className="py-3.5 px-4 text-[#D4D4CE]">{order.customer.city}</td>
+                            <td className="py-3.5 px-4 text-[#D4D4CE]">
+                              <span>{order.customer.paymentMethod}</span>
+                              {order.promoCode && (
+                                <span className="ml-2 px-1.5 py-0.5 text-[10px] font-mono rounded bg-[#271B10] text-[#FF9D4D]">
+                                  {order.promoCode}
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-3.5 px-4 font-mono tabular-nums font-semibold text-[#FFFFFF]">
+                              {formatPKR(order.totalPkr)}
+                            </td>
+                            <td className="py-3.5 px-6">
+                              <div className="flex items-center gap-2">
+                                <label htmlFor={`status-${order.id}`} className="sr-only">
+                                  Status for {order.orderNumber}
+                                </label>
+                                <select
+                                  id={`status-${order.id}`}
+                                  value={order.status}
+                                  disabled={order.status === 'Cancelled'}
+                                  onChange={(e) =>
+                                    void onUpdateOrderStatus(order.id, e.target.value as OrderStatus)
+                                  }
+                                  className={`px-3 py-1.5 text-[12px] font-medium border rounded-lg focus:outline-none focus:border-[#FF7300] ${
+                                    order.status === 'Cancelled'
+                                      ? 'bg-[#3B1816]/60 border-[#991B1B]/60 text-[#FCA5A5] cursor-not-allowed'
+                                      : 'bg-[#1C1C1A] border-[#2D2D2A] text-[#FFFFFF]'
+                                  }`}
+                                >
+                                  {ORDER_STATUSES.map((st) => (
+                                    <option key={st} value={st}>
+                                      {st}
+                                    </option>
+                                  ))}
+                                </select>
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedOrderDetail(order)}
+                                  className="px-2.5 py-1.5 text-[11px] font-medium rounded-lg bg-[#1C1C1A] text-[#D4D4CE] border border-[#2D2D2A] hover:text-[#FFFFFF] hover:border-[#44443F] transition-colors"
+                                >
+                                  Details
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -2398,6 +2104,25 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                         className="w-full px-3.5 py-2.5 text-[13px] bg-[#1C1C1A] border border-[#2D2D2A] rounded-xl text-[#FFFFFF] focus:outline-none focus:border-[#FF7300]"
                       />
                     </div>
+                    <div>
+                      <label htmlFor="set-low-stock" className="block text-[12px] font-medium text-[#D4D4CE] mb-1">
+                        Low Stock Alert Threshold (Units per Size)
+                      </label>
+                      <input
+                        id="set-low-stock"
+                        type="number"
+                        min={1}
+                        max={100}
+                        value={settingsForm.lowStockThreshold ?? 5}
+                        onChange={(e) =>
+                          setSettingsForm((s) => ({
+                            ...s,
+                            lowStockThreshold: Math.max(1, Math.min(100, Number(e.target.value) || 5)),
+                          }))
+                        }
+                        className="w-full px-3.5 py-2.5 text-[13px] font-mono bg-[#1C1C1A] border border-[#2D2D2A] rounded-xl text-[#FFFFFF] focus:outline-none focus:border-[#FF7300]"
+                      />
+                    </div>
                   </div>
 
                   <div className="flex justify-end pt-2">
@@ -2675,6 +2400,12 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
           )}
         </main>
       </div>
+
+      <AdminOrderDetailModal
+        order={selectedOrderDetail}
+        onClose={() => setSelectedOrderDetail(null)}
+        onUpdateStatus={onUpdateOrderStatus}
+      />
     </div>
   );
 };
@@ -2749,7 +2480,18 @@ const AdminCollectionRow: React.FC<AdminCollectionRowProps> = ({
       const nextVariants =
         selectedHoodie.variants.length > 0
           ? selectedHoodie.variants.map((v, idx) =>
-              idx === 0 ? { ...v, imageUrl: uploadedUrl } : v
+              idx === 0
+                ? {
+                    ...v,
+                    imageUrl: uploadedUrl,
+                    images: [
+                      uploadedUrl,
+                      ...(Array.isArray(v.images)
+                        ? v.images.filter((u) => u !== uploadedUrl)
+                        : []),
+                    ],
+                  }
+                : v
             )
           : [
               {
@@ -2757,9 +2499,13 @@ const AdminCollectionRow: React.FC<AdminCollectionRowProps> = ({
                 colorName: 'Chalk / Raw',
                 swatchHex: '#EDEBE4',
                 imageUrl: uploadedUrl,
+                images: [uploadedUrl],
               },
             ];
-      await onUpdateProduct(selectedHoodie.id, { variants: nextVariants });
+      await onUpdateProduct(selectedHoodie.id, {
+        variants: nextVariants,
+        primaryImageUrl: uploadedUrl,
+      });
       setSavedNotice('Hero photo updated');
       window.setTimeout(() => setSavedNotice(null), 2500);
     } catch (err) {
@@ -2769,16 +2515,18 @@ const AdminCollectionRow: React.FC<AdminCollectionRowProps> = ({
     }
   };
 
+  const previewUrl = selectedHoodie ? getPrimaryProductImage(selectedHoodie) : '';
+
   return (
     <div className="px-6 py-4 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
       <div className="flex items-center gap-3.5 min-w-0">
         <span className="font-mono text-[11px] text-[#8E8E87] w-6 shrink-0">
           0{index + 1}
         </span>
-        {selectedHoodie?.variants[0]?.imageUrl && (
+        {selectedHoodie && previewUrl && (
           <div className="w-12 h-12 rounded-xl overflow-hidden bg-[#1C1C1A] border border-[#2D2D2A] shrink-0">
             <SafeImage
-              src={selectedHoodie.variants[0].imageUrl}
+              src={previewUrl}
               alt={selectedHoodie.name}
               className="w-full h-full object-cover"
             />
@@ -2862,6 +2610,7 @@ const AdminCollectionRow: React.FC<AdminCollectionRowProps> = ({
 interface AdminProductCardProps {
   product: HoodieProduct;
   collections: HeroCollection[];
+  lowStockThreshold?: number;
   onSave: (pricePkr: number, stock: number, collectionId: string) => Promise<void>;
   onEdit: () => void;
   onDelete: () => Promise<void>;
@@ -2870,12 +2619,19 @@ interface AdminProductCardProps {
 const AdminProductCard: React.FC<AdminProductCardProps> = ({
   product,
   collections,
+  lowStockThreshold = 5,
   onSave,
   onEdit,
   onDelete,
 }) => {
+  const totalStock = getTotalProductStock(product);
+  const defaultVariant = getDefaultVariant(product);
+  const pricing = getEffectiveVariantPricing(product, defaultVariant);
+  const primaryImg = getPrimaryProductImage(product);
+  const videos = getProductVideos(product, defaultVariant);
+
   const [price, setPrice] = useState(String(product.pricePkr));
-  const [stock, setStock] = useState(String(product.stock));
+  const [stock, setStock] = useState(String(totalStock));
   const [collectionId, setCollectionId] = useState(
     product.collectionId || collections[0]?.id || 'col-daily-wear'
   );
@@ -2883,16 +2639,21 @@ const AdminProductCard: React.FC<AdminProductCardProps> = ({
 
   useEffect(() => {
     setPrice(String(product.pricePkr));
-    setStock(String(product.stock));
+    setStock(String(totalStock));
     setCollectionId(product.collectionId || collections[0]?.id || 'col-daily-wear');
-  }, [product.pricePkr, product.stock, product.collectionId, collections]);
+  }, [product.pricePkr, totalStock, product.collectionId, collections]);
 
-  const isOutOfStock = product.stock === 0;
-  const isLowStock = product.stock > 0 && product.stock < 5;
+  const hasLowSize = product.variants.some(
+    (v) =>
+      Array.isArray(v.sizeInventory) &&
+      v.sizeInventory.some((s) => s.available && s.stock < lowStockThreshold)
+  );
+  const isOutOfStock = totalStock === 0;
+  const isLowStock = (totalStock > 0 && totalStock < lowStockThreshold) || hasLowSize;
 
   const changed =
     Number(price) !== product.pricePkr ||
-    Number(stock) !== product.stock ||
+    Number(stock) !== totalStock ||
     collectionId !== (product.collectionId || collections[0]?.id);
 
   const collectionName =
@@ -2911,7 +2672,7 @@ const AdminProductCard: React.FC<AdminProductCardProps> = ({
       {/* Top Studio Media Area (Matching Reference Console) */}
       <div className="relative aspect-[4/3] w-full bg-[#1C1C1A] overflow-hidden">
         <SafeImage
-          src={product.variants[0]?.imageUrl || ''}
+          src={primaryImg}
           alt={product.name}
           className="w-full h-full object-cover"
         />
@@ -2923,10 +2684,10 @@ const AdminProductCard: React.FC<AdminProductCardProps> = ({
           <span className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-[#271B10]/90 text-[#FF9D4D] border border-[#FF7300]/40 backdrop-blur-xs">
             {collectionName}
           </span>
-          {product.videoUrl && (
+          {videos.length > 0 && (
             <span className="px-2 py-1 rounded-full text-[10px] font-mono bg-black/75 text-[#FFFFFF] border border-white/15 inline-flex items-center gap-1">
               <Video className="w-3 h-3" />
-              Video
+              {videos.length > 1 ? `${videos.length} Videos` : 'Video'}
             </span>
           )}
         </div>
@@ -2940,11 +2701,11 @@ const AdminProductCard: React.FC<AdminProductCardProps> = ({
           ) : isLowStock ? (
             <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-[#33240C]/95 text-[#FCD34D] border border-[#92400E]/70 backdrop-blur-xs">
               <AlertTriangle className="w-3 h-3" />
-              Low stock · {product.stock} left
+              Low stock · {totalStock} left
             </span>
           ) : (
             <span className="px-2.5 py-1 rounded-full text-[11px] font-mono font-semibold bg-black/75 text-[#F5F5F2] border border-white/15 backdrop-blur-xs">
-              Stock: {product.stock}
+              Stock: {totalStock}
             </span>
           )}
         </div>
@@ -2953,17 +2714,32 @@ const AdminProductCard: React.FC<AdminProductCardProps> = ({
       {/* Card Body & Quick Controls */}
       <div className="p-4 space-y-3.5">
         <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0">
+          <div>
             <h3 className="font-display text-[17px] font-bold text-[#FFFFFF] truncate">
               The {product.name}
             </h3>
             <p className="text-[12px] text-[#8E8E87]">
-              {product.category} · {product.gsm} GSM · {product.variants[0]?.colorName}
+              {product.category} · {product.gsm} GSM · {product.variants.length} color
+              {product.variants.length === 1 ? '' : 's'}
             </p>
+            {defaultVariant && hasVariantSizeInventory(defaultVariant) && (
+              <p className="text-[10px] font-mono text-[#A1A19A] mt-1 truncate">
+                {defaultVariant.sizeInventory!
+                  .map((s) => `${s.size}:${s.available ? s.stock : 'off'}`)
+                  .join(' · ')}
+              </p>
+            )}
           </div>
-          <span className="font-mono text-[13px] font-bold text-[#FF9D4D] tabular-nums shrink-0">
-            {formatPKR(product.pricePkr)}
-          </span>
+          <div className="text-right shrink-0">
+            <span className="font-mono text-[13px] font-bold text-[#FF9D4D] tabular-nums block">
+              {formatPKR(pricing.pricePkr)}
+            </span>
+            {pricing.compareAtPkr && (
+              <span className="font-mono text-[11px] text-[#8E8E87] line-through tabular-nums block">
+                {formatPKR(pricing.compareAtPkr)}
+              </span>
+            )}
+          </div>
         </div>
 
         <div className="grid grid-cols-3 gap-2">
@@ -2990,7 +2766,7 @@ const AdminProductCard: React.FC<AdminProductCardProps> = ({
               onChange={(e) => setStock(e.target.value)}
               aria-label={`${product.name} stock`}
               className={`w-full px-2.5 py-1.5 text-[12px] font-mono tabular-nums border rounded-lg ${
-                product.stock < 5
+                totalStock < 5
                   ? 'bg-[#33240C]/60 border-[#92400E] text-[#FCD34D]'
                   : 'bg-[#1C1C1A] border-[#2D2D2A] text-[#FFFFFF]'
               }`}
