@@ -5,14 +5,26 @@ import {
   INITIAL_HOODIES,
   INITIAL_ORDERS,
 } from './src/lib/catalog';
-import { getTotalProductStock, normalizeProducts, normalizeStoreSettings } from './src/lib/commerce';
 import {
+  getTotalProductStock,
+  normalizeProducts,
+  normalizeStoreSettings,
+  sanitizeProductRecommendationsConfig,
+} from './src/lib/commerce';
+import {
+  AdminActivityLogEntry,
   AdminAuthRecord,
+  AdminRole,
+  AdminSessionRecord,
+  AdminTeamMember,
+  CartOrderRewardSnapshot,
   CustomerAccountRecord,
   HeroCollection,
   HoodieProduct,
+  ManagerStatus,
   OrderRecord,
   OrderStatusHistoryEntry,
+  ProductRecommendationsConfig,
   ProductReview,
   ReviewStatus,
   StoreData,
@@ -73,6 +85,9 @@ interface ProductMediaMeta {
   videos?: string[];
   primaryImageUrl?: string;
   defaultVariantId?: string;
+  weightValue?: number | null;
+  weightUnit?: 'GSM' | 'g' | 'kg';
+  recommendations?: ProductRecommendationsConfig;
 }
 
 interface ProductRow {
@@ -104,6 +119,7 @@ interface ProductRow {
   videos?: string[];
   primary_image_url?: string | null;
   default_variant_id?: string | null;
+  recommendations?: ProductRecommendationsConfig | null;
 }
 
 interface OrderMeta {
@@ -114,9 +130,10 @@ interface OrderMeta {
   stockRestored?: boolean;
   statusHistory?: OrderStatusHistoryEntry[];
   discountPct?: number;
-  discountType?: 'threshold' | 'promo';
+  discountType?: 'threshold' | 'promo' | 'fixed';
   discountedSubtotalPkr?: number;
   thresholdMinSubtotalPkr?: number;
+  rewardSnapshot?: CartOrderRewardSnapshot;
 }
 
 interface OrderRow {
@@ -133,9 +150,10 @@ interface OrderRow {
   total_pkr: number;
   // Optional migrated columns
   discount_pct?: number | null;
-  discount_type?: 'threshold' | 'promo' | null;
+  discount_type?: 'threshold' | 'promo' | 'fixed' | null;
   discounted_subtotal_pkr?: number | null;
   threshold_min_subtotal_pkr?: number | null;
+  reward_snapshot?: CartOrderRewardSnapshot | null;
   tracking_token?: string | null;
   cancelled_at?: string | null;
   cancelled_by?: 'customer' | 'admin' | null;
@@ -168,9 +186,23 @@ function mapCollectionToRow(col: HeroCollection, sortOrder: number): CollectionR
 function mapProductFromRow(row: ProductRow): HoodieProduct {
   const rawSpecs = row.specs && typeof row.specs === 'object' ? row.specs : undefined;
   const mediaMeta = rawSpecs?.__media;
+  const numericGsm =
+    row.gsm !== undefined && row.gsm !== null && Number.isFinite(Number(row.gsm))
+      ? Math.max(0, Number(row.gsm))
+      : 480;
   const cleanSpecs = {
-    weight: rawSpecs?.weight || `${row.gsm || 480} GSM`,
-    cotton: rawSpecs?.cotton || '100% Cotton',
+    weight:
+      typeof rawSpecs?.weight === 'string'
+        ? rawSpecs.weight.trim()
+        : numericGsm > 0
+          ? `${numericGsm} GSM`
+          : '',
+    cotton:
+      typeof rawSpecs?.cotton === 'string'
+        ? rawSpecs.cotton.trim()
+        : typeof row.fabric_composition === 'string'
+          ? row.fabric_composition.trim()
+          : '100% Cotton',
     shrinkage: rawSpecs?.shrinkage || 'Pre-shrunk',
   };
 
@@ -188,6 +220,18 @@ function mapProductFromRow(row: ProductRow): HoodieProduct {
         : undefined;
   const primaryImageUrl = row.primary_image_url || mediaMeta?.primaryImageUrl || undefined;
   const defaultVariantId = row.default_variant_id || mediaMeta?.defaultVariantId || undefined;
+  const weightValue =
+    mediaMeta && 'weightValue' in mediaMeta ? mediaMeta.weightValue : undefined;
+  const weightUnit = mediaMeta?.weightUnit;
+  const rawRec =
+    row.recommendations && typeof row.recommendations === 'object'
+      ? row.recommendations
+      : mediaMeta?.recommendations && typeof mediaMeta.recommendations === 'object'
+        ? mediaMeta.recommendations
+        : undefined;
+  const recommendations = rawRec
+    ? sanitizeProductRecommendationsConfig(rawRec, row.id)
+    : undefined;
 
   const base: HoodieProduct = {
     id: row.id,
@@ -200,8 +244,10 @@ function mapProductFromRow(row: ProductRow): HoodieProduct {
     ...(row.compare_at_pkr !== null && row.compare_at_pkr !== undefined
       ? { compareAtPkr: Number(row.compare_at_pkr) }
       : {}),
-    gsm: Number(row.gsm) || 480,
-    fabricComposition: row.fabric_composition,
+    gsm: numericGsm,
+    ...(weightValue !== undefined ? { weightValue } : {}),
+    ...(weightUnit ? { weightUnit } : {}),
+    fabricComposition: row.fabric_composition ?? '',
     fitLabel: row.fit_label,
     shortDescription: row.short_description,
     editorialNote: row.editorial_note,
@@ -218,6 +264,7 @@ function mapProductFromRow(row: ProductRow): HoodieProduct {
     ...(images ? { images } : {}),
     ...(row.video_url ? { videoUrl: row.video_url } : {}),
     ...(videos ? { videos } : {}),
+    ...(recommendations ? { recommendations } : {}),
   };
 
   return {
@@ -236,11 +283,17 @@ function mapProductToRow(
   sortOrder: number,
   includeExtendedColumns = true
 ): ProductRow {
+  const sanitizedRec = prod.recommendations
+    ? sanitizeProductRecommendationsConfig(prod.recommendations, prod.id)
+    : undefined;
   const mediaMeta: ProductMediaMeta = {
     ...(Array.isArray(prod.images) && prod.images.length > 0 ? { images: prod.images } : {}),
     ...(Array.isArray(prod.videos) && prod.videos.length > 0 ? { videos: prod.videos } : {}),
     ...(prod.primaryImageUrl ? { primaryImageUrl: prod.primaryImageUrl } : {}),
     ...(prod.defaultVariantId ? { defaultVariantId: prod.defaultVariantId } : {}),
+    ...(prod.weightValue !== undefined ? { weightValue: prod.weightValue } : {}),
+    ...(prod.weightUnit ? { weightUnit: prod.weightUnit } : {}),
+    ...(sanitizedRec ? { recommendations: sanitizedRec } : {}),
   };
   const hasMediaMeta = Object.keys(mediaMeta).length > 0;
   const resolvedImages = Array.isArray(prod.images) ? prod.images : [];
@@ -281,6 +334,13 @@ function mapProductToRow(
           videos: resolvedVideos,
           primary_image_url: resolvedPrimary,
           default_variant_id: resolvedDefaultVariant,
+          recommendations:
+            sanitizedRec || {
+              betterDealEnabled: true,
+              similarProductsEnabled: true,
+              betterDealProductIds: [],
+              similarProductIds: [],
+            },
         }
       : {}),
   };
@@ -317,6 +377,10 @@ function mapOrderFromRow(row: OrderRow): OrderRecord {
     row.threshold_min_subtotal_pkr !== undefined && row.threshold_min_subtotal_pkr !== null
       ? Number(row.threshold_min_subtotal_pkr)
       : _meta?.thresholdMinSubtotalPkr;
+  const rewardSnapshot =
+    row.reward_snapshot && typeof row.reward_snapshot === 'object'
+      ? row.reward_snapshot
+      : _meta?.rewardSnapshot;
 
   return {
     id: row.id,
@@ -331,6 +395,7 @@ function mapOrderFromRow(row: OrderRow): OrderRecord {
     ...(discountType ? { discountType } : {}),
     ...(discountedSubtotalPkr !== undefined ? { discountedSubtotalPkr } : {}),
     ...(thresholdMinSubtotalPkr ? { thresholdMinSubtotalPkr } : {}),
+    ...(rewardSnapshot ? { rewardSnapshot } : {}),
     ...(row.promo_code ? { promoCode: row.promo_code } : {}),
     shippingPkr: Number(row.shipping_pkr),
     totalPkr: Number(row.total_pkr),
@@ -358,6 +423,7 @@ function mapOrderToRow(order: OrderRecord, includeExtendedColumns = true): Order
     ...(order.thresholdMinSubtotalPkr
       ? { thresholdMinSubtotalPkr: Math.round(order.thresholdMinSubtotalPkr) }
       : {}),
+    ...(order.rewardSnapshot ? { rewardSnapshot: order.rewardSnapshot } : {}),
     ...(Array.isArray(order.statusHistory) && order.statusHistory.length > 0
       ? { statusHistory: order.statusHistory }
       : {}),
@@ -387,6 +453,7 @@ function mapOrderToRow(order: OrderRecord, includeExtendedColumns = true): Order
           threshold_min_subtotal_pkr: order.thresholdMinSubtotalPkr
             ? Math.round(order.thresholdMinSubtotalPkr)
             : null,
+          reward_snapshot: order.rewardSnapshot || null,
           tracking_token: order.trackingToken || null,
           cancelled_at: order.cancelledAt || null,
           cancelled_by: order.cancelledBy || null,
@@ -527,6 +594,81 @@ export async function loadStoreFromSupabase(seedSource?: StoreData): Promise<Sto
       // Tables may not exist yet before migration — fallback seamlessly to local store customers/wishlists/reviews
     }
 
+    // Best-effort load team RBAC tables (preserve local fallback if un-migrated)
+    let teamMembers: AdminTeamMember[] = Array.isArray(seedSource?.teamMembers)
+      ? [...seedSource.teamMembers]
+      : [];
+    let adminSessions: AdminSessionRecord[] = Array.isArray(seedSource?.adminSessions)
+      ? [...seedSource.adminSessions]
+      : [];
+    let adminActivityLogs: AdminActivityLogEntry[] = Array.isArray(seedSource?.adminActivityLogs)
+      ? [...seedSource.adminActivityLogs]
+      : [];
+    try {
+      const [teamRes, sessRes, logRes] = await Promise.all([
+        client.from('admin_team_members').select('*').order('invited_at', { ascending: false }),
+        client.from('admin_sessions').select('*').order('last_active_at', { ascending: false }),
+        client.from('admin_activity_logs').select('*').order('created_at', { ascending: false }).limit(200),
+      ]);
+      if (!teamRes.error && Array.isArray(teamRes.data)) {
+        teamMembers = teamRes.data.map((row) => ({
+          id: String(row.id),
+          email: String(row.email).toLowerCase(),
+          name: String(row.name || 'Store Manager'),
+          role: 'manager',
+          status: (['pending', 'active', 'deactivated', 'removed'].includes(String(row.status))
+            ? String(row.status)
+            : 'pending') as ManagerStatus,
+          ...(row.supabase_user_id ? { supabaseUserId: String(row.supabase_user_id) } : {}),
+          ...(row.salt ? { salt: String(row.salt) } : {}),
+          ...(row.password_hash ? { passwordHash: String(row.password_hash) } : {}),
+          ...(row.invite_token_hash ? { inviteTokenHash: String(row.invite_token_hash) } : {}),
+          ...(row.invite_expires_at ? { inviteExpiresAt: String(row.invite_expires_at) } : {}),
+          invitedBy: String(row.invited_by || ''),
+          invitedAt: String(row.invited_at || new Date().toISOString()),
+          ...(row.joined_at ? { joinedAt: String(row.joined_at) } : {}),
+          ...(row.last_active_at ? { lastActiveAt: String(row.last_active_at) } : {}),
+          tokenVersion: Math.max(1, Number(row.token_version) || 1),
+          ...(row.revoked_at ? { revokedAt: String(row.revoked_at) } : {}),
+          ...(row.revoked_by ? { revokedBy: String(row.revoked_by) } : {}),
+        }));
+      }
+      if (!sessRes.error && Array.isArray(sessRes.data)) {
+        adminSessions = sessRes.data.map((row) => ({
+          id: String(row.id),
+          memberId: String(row.member_id),
+          email: String(row.email).toLowerCase(),
+          role: (row.role === 'owner' ? 'owner' : 'manager') as AdminRole,
+          tokenVersion: Math.max(1, Number(row.token_version) || 1),
+          createdAt: String(row.created_at || new Date().toISOString()),
+          lastActiveAt: String(row.last_active_at || row.created_at || new Date().toISOString()),
+          expiresAt: String(row.expires_at || new Date().toISOString()),
+          ...(row.disconnected_at ? { disconnectedAt: String(row.disconnected_at) } : {}),
+          ...(row.revoked_at ? { revokedAt: String(row.revoked_at) } : {}),
+          ...(row.user_agent ? { userAgent: String(row.user_agent) } : {}),
+        }));
+      }
+      if (!logRes.error && Array.isArray(logRes.data)) {
+        adminActivityLogs = logRes.data.map((row) => ({
+          id: String(row.id),
+          actorId: String(row.actor_id),
+          actorEmail: String(row.actor_email),
+          actorRole: (row.actor_role === 'owner' ? 'owner' : 'manager') as AdminRole,
+          action: String(row.action),
+          ...(row.target_type
+            ? {
+                targetType: String(row.target_type) as AdminActivityLogEntry['targetType'],
+              }
+            : {}),
+          ...(row.target_id ? { targetId: String(row.target_id) } : {}),
+          summary: String(row.summary || ''),
+          createdAt: String(row.created_at || new Date().toISOString()),
+        }));
+      }
+    } catch {
+      // Tables may not exist yet before migration — fallback seamlessly to local store team state
+    }
+
     return {
       products,
       collections,
@@ -536,6 +678,9 @@ export async function loadStoreFromSupabase(seedSource?: StoreData): Promise<Sto
       customers,
       wishlists,
       reviews,
+      teamMembers,
+      adminSessions,
+      adminActivityLogs,
       ...(adminAuth ? { adminAuth } : {}),
     };
   } catch (err) {
@@ -677,7 +822,7 @@ async function syncNormalizedProductRelations(
         price_pkr: v.pricePkr ? Math.round(v.pricePkr) : null,
         compare_at_pkr: v.compareAtPkr ? Math.round(v.compareAtPkr) : null,
         primary_image_url: v.imageUrl || v.images?.[0] || null,
-        images: Array.isArray(v.images) ? v.images : v.imageUrl ? [v.imageUrl] : [],
+        images: Array.isArray(v.images) ? v.images : [],
         video_url: v.videoUrl || null,
         is_default: (prod.defaultVariantId || variants[0]?.id) === v.id,
         sort_order: vIdx,
@@ -738,13 +883,13 @@ async function syncNormalizedProductRelations(
         product_id: prod.id,
         variant_id: null,
         image_url: url,
-        is_primary: url === primaryUrl || idx === 0,
+        is_primary: primaryUrl ? url === primaryUrl : idx === 0,
         sort_order: idx,
         created_at: nowIso,
       });
     });
     for (const v of variants) {
-      const vImgs = Array.isArray(v.images) && v.images.length > 0 ? v.images : v.imageUrl ? [v.imageUrl] : [];
+      const vImgs = Array.isArray(v.images) ? v.images : [];
       vImgs.forEach((url, idx) => {
         if (!url) return;
         imageRows.push({
@@ -795,6 +940,36 @@ async function syncNormalizedProductRelations(
     await client.from('product_videos').delete().eq('product_id', prod.id);
     if (videoRows.length > 0) {
       await client.from('product_videos').upsert(videoRows, { onConflict: 'id' });
+    }
+
+    // Sync product_recommendations join table (best-effort; non-blocking before SQL migration)
+    const recCfg = sanitizeProductRecommendationsConfig(prod.recommendations, prod.id);
+    const recRows: Array<Record<string, unknown>> = [];
+    (recCfg.betterDealProductIds || []).forEach((recId, idx) => {
+      recRows.push({
+        id: `${prod.id}::better_deal::${recId}`,
+        product_id: prod.id,
+        recommended_product_id: recId,
+        section: 'better_deal',
+        sort_order: idx,
+        updated_at: nowIso,
+      });
+    });
+    (recCfg.similarProductIds || []).forEach((recId, idx) => {
+      recRows.push({
+        id: `${prod.id}::similar::${recId}`,
+        product_id: prod.id,
+        recommended_product_id: recId,
+        section: 'similar',
+        sort_order: idx,
+        updated_at: nowIso,
+      });
+    });
+    await client.from('product_recommendations').delete().eq('product_id', prod.id);
+    if (recRows.length > 0) {
+      await client
+        .from('product_recommendations')
+        .upsert(recRows, { onConflict: 'product_id,section,recommended_product_id' });
     }
   } catch {
     // Graceful no-op if normalized tables are not yet migrated in Supabase
@@ -1074,6 +1249,330 @@ export async function deleteSupabaseReview(reviewId: string): Promise<boolean> {
   }
 }
 
+export async function upsertSupabaseTeamMember(member: AdminTeamMember): Promise<boolean> {
+  const client = getClient();
+  if (!client) return false;
+  try {
+    const { error } = await client.from('admin_team_members').upsert(
+      {
+        id: member.id,
+        email: member.email.toLowerCase(),
+        name: member.name,
+        role: member.role,
+        status: member.status,
+        supabase_user_id: member.supabaseUserId || null,
+        salt: member.salt || null,
+        password_hash: member.passwordHash || null,
+        invite_token_hash: member.inviteTokenHash || null,
+        invite_expires_at: member.inviteExpiresAt || null,
+        invited_by: member.invitedBy,
+        invited_at: member.invitedAt,
+        joined_at: member.joinedAt || null,
+        last_active_at: member.lastActiveAt || null,
+        token_version: member.tokenVersion,
+        revoked_at: member.revokedAt || null,
+        revoked_by: member.revokedBy || null,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'id' }
+    );
+    if (error) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function upsertSupabaseAdminSession(session: AdminSessionRecord): Promise<boolean> {
+  const client = getClient();
+  if (!client) return false;
+  try {
+    const { error } = await client.from('admin_sessions').upsert(
+      {
+        id: session.id,
+        member_id: session.memberId,
+        email: session.email.toLowerCase(),
+        role: session.role,
+        token_version: session.tokenVersion,
+        created_at: session.createdAt,
+        last_active_at: session.lastActiveAt,
+        expires_at: session.expiresAt,
+        disconnected_at: session.disconnectedAt || null,
+        revoked_at: session.revokedAt || null,
+        user_agent: session.userAgent || null,
+      },
+      { onConflict: 'id' }
+    );
+    if (error) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function revokeSupabaseMemberSessions(
+  memberId: string,
+  revokedAt: string
+): Promise<boolean> {
+  const client = getClient();
+  if (!client) return false;
+  try {
+    const { error } = await client
+      .from('admin_sessions')
+      .update({ revoked_at: revokedAt })
+      .eq('member_id', memberId)
+      .is('revoked_at', null);
+    if (error) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function insertSupabaseActivityLog(entry: AdminActivityLogEntry): Promise<boolean> {
+  const client = getClient();
+  if (!client) return false;
+  try {
+    const { error } = await client.from('admin_activity_logs').upsert(
+      {
+        id: entry.id,
+        actor_id: entry.actorId,
+        actor_email: entry.actorEmail,
+        actor_role: entry.actorRole,
+        action: entry.action,
+        target_type: entry.targetType || null,
+        target_id: entry.targetId || null,
+        summary: entry.summary,
+        created_at: entry.createdAt,
+      },
+      { onConflict: 'id' }
+    );
+    if (error) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function inviteSupabaseManagerUser(
+  email: string,
+  name: string,
+  redirectTo: string
+): Promise<{ ok: boolean; supabaseUserId?: string; emailSent: boolean; error?: string }> {
+  const client = getClient();
+  if (!client) {
+    return { ok: false, emailSent: false };
+  }
+  try {
+    const normalizedEmail = email.trim().toLowerCase();
+    const { data, error } = await client.auth.admin.inviteUserByEmail(normalizedEmail, {
+      redirectTo,
+      data: { role: 'manager', name },
+    });
+    if (!error && data?.user?.id) {
+      await client.auth.admin
+        .updateUserById(data.user.id, {
+          ban_duration: 'none',
+          user_metadata: { role: 'manager', name },
+          app_metadata: { role: 'manager' },
+        })
+        .catch(() => null);
+      return { ok: true, supabaseUserId: data.user.id, emailSent: true };
+    }
+    // Check if user already exists in Supabase Auth
+    const { data: listData } = await client.auth.admin.listUsers({ page: 1, perPage: 200 });
+    const existing = (listData?.users || []).find(
+      (u) => String(u.email || '').toLowerCase() === normalizedEmail
+    );
+    if (existing) {
+      await client.auth.admin
+        .updateUserById(existing.id, {
+          ban_duration: 'none',
+          user_metadata: { role: 'manager', name },
+          app_metadata: { role: 'manager' },
+        })
+        .catch(() => null);
+      return {
+        ok: true,
+        supabaseUserId: existing.id,
+        emailSent: false,
+      };
+    }
+    // Create placeholder Auth user cleanly if SMTP invite failed/throttled
+    const { data: createdData } = await client.auth.admin.createUser({
+      email: normalizedEmail,
+      email_confirm: true,
+      user_metadata: { role: 'manager', name },
+      app_metadata: { role: 'manager' },
+    });
+    if (createdData?.user?.id) {
+      return {
+        ok: true,
+        supabaseUserId: createdData.user.id,
+        emailSent: false,
+      };
+    }
+    return { ok: false, emailSent: false, error: error?.message };
+  } catch (err) {
+    return {
+      ok: false,
+      emailSent: false,
+      error: err instanceof Error ? err.message : 'Supabase invite failed.',
+    };
+  }
+}
+
+export async function upsertSupabaseDirectManagerUser(
+  email: string,
+  password: string,
+  name: string
+): Promise<{ ok: boolean; supabaseUserId?: string; error?: string }> {
+  const client = getClient();
+  if (!client) return { ok: false };
+  try {
+    const normalizedEmail = email.trim().toLowerCase();
+    const { data: created, error } = await client.auth.admin.createUser({
+      email: normalizedEmail,
+      password,
+      email_confirm: true,
+      user_metadata: { role: 'manager', name },
+      app_metadata: { role: 'manager' },
+    });
+    if (!error && created?.user?.id) {
+      return { ok: true, supabaseUserId: created.user.id };
+    }
+    const { data: listData } = await client.auth.admin.listUsers({ page: 1, perPage: 200 });
+    const existing = (listData?.users || []).find(
+      (u) => String(u.email || '').toLowerCase() === normalizedEmail
+    );
+    if (existing) {
+      const { error: updateErr } = await client.auth.admin.updateUserById(existing.id, {
+        password,
+        email_confirm: true,
+        ban_duration: 'none',
+        user_metadata: { role: 'manager', name },
+        app_metadata: { role: 'manager' },
+      });
+      if (!updateErr) {
+        return { ok: true, supabaseUserId: existing.id };
+      }
+      return { ok: false, error: updateErr.message };
+    }
+    return { ok: false, error: error?.message };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to provision Supabase Manager user.',
+    };
+  }
+}
+
+export async function lookupSupabaseManagerByEmail(
+  email: string
+): Promise<{ id: string; email: string; name: string; banned: boolean } | null> {
+  const client = getClient();
+  if (!client) return null;
+  try {
+    const normalizedEmail = email.trim().toLowerCase();
+    const { data: listData, error } = await client.auth.admin.listUsers({ page: 1, perPage: 200 });
+    if (error) return null;
+    const match = (listData?.users || []).find(
+      (u) => String(u.email || '').toLowerCase() === normalizedEmail
+    );
+    if (!match) return null;
+    const appRole = String((match.app_metadata as Record<string, unknown> | undefined)?.role || '');
+    const userRole = String((match.user_metadata as Record<string, unknown> | undefined)?.role || '');
+    if (appRole !== 'manager' && userRole !== 'manager') return null;
+    const bannedUntil = (match as { banned_until?: string | null }).banned_until;
+    const banned = Boolean(bannedUntil && Date.parse(bannedUntil) > Date.now());
+    const name = String((match.user_metadata as Record<string, unknown> | undefined)?.name || 'Store Manager');
+    return {
+      id: match.id,
+      email: normalizedEmail,
+      name,
+      banned,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function getSupabaseUserByAccessToken(
+  accessToken: string
+): Promise<{ id: string; email: string } | null> {
+  const client = getClient();
+  if (!client || !accessToken) return null;
+  try {
+    const { data, error } = await client.auth.getUser(accessToken);
+    if (error || !data?.user?.email) return null;
+    return {
+      id: data.user.id,
+      email: data.user.email.trim().toLowerCase(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function updateSupabaseManagerPassword(
+  userId: string,
+  password: string
+): Promise<boolean> {
+  const client = getClient();
+  if (!client || !userId) return false;
+  try {
+    const { error } = await client.auth.admin.updateUserById(userId, {
+      password,
+      email_confirm: true,
+      ban_duration: 'none',
+    });
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
+export async function verifySupabaseUserPassword(
+  email: string,
+  password: string
+): Promise<boolean> {
+  const cfg = getSupabaseConfig();
+  if (!cfg) return false;
+  const apiKey = (process.env.SUPABASE_ANON_KEY || cfg.key).trim();
+  try {
+    const res = await fetch(`${cfg.url}/auth/v1/token?grant_type=password`, {
+      method: 'POST',
+      headers: {
+        apikey: apiKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ email: email.trim().toLowerCase(), password }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function setSupabaseManagerBanState(
+  userId: string,
+  banned: boolean
+): Promise<boolean> {
+  const client = getClient();
+  if (!client || !userId) return false;
+  try {
+    const { error } = await client.auth.admin.updateUserById(userId, {
+      ban_duration: banned ? '876000h' : 'none',
+    });
+    if (banned) {
+      await client.auth.admin.signOut(userId, 'global').catch(() => null);
+    }
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
 export async function addSupabaseSubscriber(email: string): Promise<boolean> {
   const client = getClient();
   if (!client) return false;
@@ -1173,10 +1672,14 @@ export async function checkSupabaseHealth(): Promise<{
       'product_variant_sizes',
       'product_images',
       'product_videos',
+      'product_recommendations',
       'order_status_history',
       'customer_accounts',
       'customer_wishlists',
       'product_reviews',
+      'admin_team_members',
+      'admin_sessions',
+      'admin_activity_logs',
     ] as const;
 
     const [
@@ -1185,6 +1688,7 @@ export async function checkSupabaseHealth(): Promise<{
       prodColVideosRes,
       prodColPrimaryRes,
       prodColDefVarRes,
+      prodColRecommendationsRes,
       ordColTokenRes,
       ordColCancelledAtRes,
       ordColCancelledByRes,
@@ -1195,6 +1699,7 @@ export async function checkSupabaseHealth(): Promise<{
       ordColDiscTypeRes,
       ordColDiscSubRes,
       ordColThreshMinRes,
+      ordColRewardSnapshotRes,
     ] = await Promise.all([
       Promise.all(
         upgradeTableNames.map(async (tbl) => {
@@ -1206,6 +1711,7 @@ export async function checkSupabaseHealth(): Promise<{
       client.from('store_products').select('videos').limit(1),
       client.from('store_products').select('primary_image_url').limit(1),
       client.from('store_products').select('default_variant_id').limit(1),
+      client.from('store_products').select('recommendations').limit(1),
       client.from('store_orders').select('tracking_token').limit(1),
       client.from('store_orders').select('cancelled_at').limit(1),
       client.from('store_orders').select('cancelled_by').limit(1),
@@ -1216,6 +1722,7 @@ export async function checkSupabaseHealth(): Promise<{
       client.from('store_orders').select('discount_type').limit(1),
       client.from('store_orders').select('discounted_subtotal_pkr').limit(1),
       client.from('store_orders').select('threshold_min_subtotal_pkr').limit(1),
+      client.from('store_orders').select('reward_snapshot').limit(1),
     ]);
 
     const presentTables = [
@@ -1234,6 +1741,7 @@ export async function checkSupabaseHealth(): Promise<{
     if (prodColVideosRes.error || prodColVideosRes.status >= 400) missingColumns.push('store_products.videos');
     if (prodColPrimaryRes.error || prodColPrimaryRes.status >= 400) missingColumns.push('store_products.primary_image_url');
     if (prodColDefVarRes.error || prodColDefVarRes.status >= 400) missingColumns.push('store_products.default_variant_id');
+    if (prodColRecommendationsRes.error || prodColRecommendationsRes.status >= 400) missingColumns.push('store_products.recommendations');
     if (ordColTokenRes.error || ordColTokenRes.status >= 400) missingColumns.push('store_orders.tracking_token');
     if (ordColCancelledAtRes.error || ordColCancelledAtRes.status >= 400) missingColumns.push('store_orders.cancelled_at');
     if (ordColCancelledByRes.error || ordColCancelledByRes.status >= 400) missingColumns.push('store_orders.cancelled_by');
@@ -1244,6 +1752,7 @@ export async function checkSupabaseHealth(): Promise<{
     if (ordColDiscTypeRes.error || ordColDiscTypeRes.status >= 400) missingColumns.push('store_orders.discount_type');
     if (ordColDiscSubRes.error || ordColDiscSubRes.status >= 400) missingColumns.push('store_orders.discounted_subtotal_pkr');
     if (ordColThreshMinRes.error || ordColThreshMinRes.status >= 400) missingColumns.push('store_orders.threshold_min_subtotal_pkr');
+    if (ordColRewardSnapshotRes.error || ordColRewardSnapshotRes.status >= 400) missingColumns.push('store_orders.reward_snapshot');
 
     const tableErr =
       colRes.error || prodRes.error || ordRes.error || setRes.error || subRes.error || authRes.error;

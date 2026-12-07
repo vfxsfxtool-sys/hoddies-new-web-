@@ -15,9 +15,7 @@ import {
   Truck,
 } from 'lucide-react';
 import {
-  canCancelOrder,
   formatPKR,
-  getCancellationIneligibleReason,
   getDefaultVariant,
   getEffectiveVariantPricing,
   getPrimaryProductImage,
@@ -41,7 +39,6 @@ interface AccountAndAdminViewProps {
   onCustomerLogout?: () => void;
   onRemoveWishlist?: (productId: string) => void;
   onSelectProduct?: (product: HoodieProduct, variantId?: string) => void;
-  onOrderCancelled?: (updatedProducts?: HoodieProduct[]) => void;
   onBackHome: () => void;
 }
 
@@ -60,7 +57,6 @@ export const AccountAndAdminView: React.FC<AccountAndAdminViewProps> = ({
   onCustomerLogout,
   onRemoveWishlist,
   onSelectProduct,
-  onOrderCancelled,
   onBackHome,
 }) => {
   const [activeTab, setActiveTab] = useState<'tracking' | 'wishlist'>('tracking');
@@ -77,12 +73,6 @@ export const AccountAndAdminView: React.FC<AccountAndAdminViewProps> = ({
   const [notFound, setNotFound] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [lookupError, setLookupError] = useState<string | null>(null);
-
-  const [cancelDialogOpen, setCancelDialogOpen] = useState(false);
-  const [cancelPhoneInput, setCancelPhoneInput] = useState('');
-  const [cancelReasonInput, setCancelReasonInput] = useState('');
-  const [cancelling, setCancelling] = useState(false);
-  const [cancelError, setCancelError] = useState<string | null>(null);
 
   const performLookup = useCallback(
     async (params: { q?: string; orderId?: string; phone?: string }) => {
@@ -150,8 +140,6 @@ export const AccountAndAdminView: React.FC<AccountAndAdminViewProps> = ({
   const handleTrackSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = orderLookup.trim();
-    setCancelDialogOpen(false);
-    setCancelError(null);
     if (trimmed.length < 4) {
       setHasSearched(true);
       setTrackedOrder(null);
@@ -165,8 +153,6 @@ export const AccountAndAdminView: React.FC<AccountAndAdminViewProps> = ({
   const handleVerifiedSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!verifyOrderIdInput.trim() || !verifyPhoneInput.trim()) return;
-    setCancelDialogOpen(false);
-    setCancelError(null);
     void performLookup({
       orderId: verifyOrderIdInput.trim(),
       phone: verifyPhoneInput.trim(),
@@ -181,52 +167,6 @@ export const AccountAndAdminView: React.FC<AccountAndAdminViewProps> = ({
       void performLookup({ q: trackedOrder.orderNumber });
     }
   };
-
-  const handleCustomerCancel = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!trackedOrder || cancelling) return;
-
-    const phoneToUse = (verifiedPhone || cancelPhoneInput).trim();
-    if (!phoneToUse) {
-      setCancelError('Enter the mobile number used when placing this order.');
-      return;
-    }
-
-    setCancelError(null);
-    setCancelling(true);
-    try {
-      const res = await fetch('/api/orders/cancel', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          orderId: trackedOrder.id,
-          orderNumber: trackedOrder.orderNumber,
-          phone: phoneToUse,
-          reason: cancelReasonInput.trim(),
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setCancelError(data.error || 'Could not cancel order.');
-        return;
-      }
-      setTrackedOrder(data.order);
-      setIsVerified(true);
-      setVerifiedPhone(phoneToUse);
-      setCancelDialogOpen(false);
-      setCancelReasonInput('');
-      setCancelPhoneInput('');
-      onOrderCancelled?.(data.products);
-    } catch {
-      setCancelError('Network error while cancelling order.');
-    } finally {
-      setCancelling(false);
-    }
-  };
-
-  const ineligibleReason = trackedOrder
-    ? getCancellationIneligibleReason(trackedOrder.status)
-    : '';
 
   return (
     <section
@@ -566,7 +506,7 @@ export const AccountAndAdminView: React.FC<AccountAndAdminViewProps> = ({
                 Track your ZORVIQUE parcel
               </p>
               <p className="text-[13px] text-[#6E6E68] mt-1 max-w-md mx-auto">
-                Enter your Order ID above (for example ZRV-1041) to inspect dispatch progress or manage an active order.
+                Enter your Order ID above (for example ZRV-1041) to inspect dispatch progress across Pakistan.
               </p>
             </div>
           )}
@@ -624,19 +564,6 @@ export const AccountAndAdminView: React.FC<AccountAndAdminViewProps> = ({
                     )}
                     <span>{trackedOrder.status}</span>
                   </span>
-
-                  {canCancelOrder(trackedOrder.status) && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setCancelDialogOpen((prev) => !prev);
-                        setCancelError(null);
-                      }}
-                      className="px-4 py-1.5 text-[12px] font-semibold text-[#9E2B12] bg-[#FDF2EF] border border-[#E84A27]/40 rounded-full hover:bg-[#FCE6E0] transition-colors"
-                    >
-                      Cancel Order
-                    </button>
-                  )}
                 </div>
               </div>
 
@@ -699,94 +626,6 @@ export const AccountAndAdminView: React.FC<AccountAndAdminViewProps> = ({
                 </div>
               )}
 
-              {ineligibleReason && trackedOrder.status !== 'Cancelled' && (
-                <p className="text-[12px] text-[#6E6E68] bg-[#F7F7F5] border border-[#E5E5DF] rounded-xl px-4 py-2.5">
-                  {ineligibleReason}
-                </p>
-              )}
-
-              {/* Cancellation Confirmation Dialog */}
-              {cancelDialogOpen && canCancelOrder(trackedOrder.status) && (
-                <form
-                  onSubmit={handleCustomerCancel}
-                  className="bg-[#FDF2EF] border border-[#E84A27]/40 rounded-2xl p-5 space-y-3"
-                >
-                  <div>
-                    <h3 className="text-[14px] font-bold text-[#111111]">
-                      Confirm Order Cancellation · {trackedOrder.orderNumber}
-                    </h3>
-                    <p className="text-[12px] text-[#52524E] mt-0.5">
-                      Are you sure you want to cancel this order? Reserved inventory will be restored immediately.
-                    </p>
-                  </div>
-
-                  {cancelError && (
-                    <p role="alert" className="text-[12px] text-[#9E2B12] font-medium">
-                      {cancelError}
-                    </p>
-                  )}
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    {!verifiedPhone && (
-                      <div>
-                        <label
-                          htmlFor="cancel-verify-phone"
-                          className="block text-[11px] font-medium text-[#3D3D38] mb-1"
-                        >
-                          Registered Mobile Number
-                        </label>
-                        <input
-                          id="cancel-verify-phone"
-                          type="tel"
-                          required
-                          value={cancelPhoneInput}
-                          onChange={(e) => setCancelPhoneInput(e.target.value)}
-                          placeholder="03001234567"
-                          className="w-full px-3.5 py-2 text-[13px] font-mono bg-[#FFFFFF] border border-[#DCDCD5] rounded-xl text-[#111111] focus:outline-none focus:border-[#111111]"
-                        />
-                      </div>
-                    )}
-                    <div className={verifiedPhone ? 'sm:col-span-2' : ''}>
-                      <label
-                        htmlFor="cancel-reason-input"
-                        className="block text-[11px] font-medium text-[#3D3D38] mb-1"
-                      >
-                        Cancellation Reason (Optional)
-                      </label>
-                      <input
-                        id="cancel-reason-input"
-                        type="text"
-                        value={cancelReasonInput}
-                        onChange={(e) => setCancelReasonInput(e.target.value)}
-                        placeholder="e.g. Changed mind or wrong size"
-                        className="w-full px-3.5 py-2 text-[13px] bg-[#FFFFFF] border border-[#DCDCD5] rounded-xl text-[#111111] focus:outline-none focus:border-[#111111]"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
-                    <button
-                      type="button"
-                      disabled={cancelling}
-                      onClick={() => {
-                        setCancelDialogOpen(false);
-                        setCancelError(null);
-                      }}
-                      className="px-4 py-2 text-[12px] font-medium text-[#111111] bg-[#FFFFFF] border border-[#DCDCD5] rounded-full hover:bg-[#EFEFEA]"
-                    >
-                      Keep Order
-                    </button>
-                    <button
-                      type="submit"
-                      disabled={cancelling}
-                      className="px-5 py-2 text-[12px] font-semibold text-[#FFFFFF] bg-[#9E2B12] rounded-full hover:bg-[#7D210E] disabled:opacity-60"
-                    >
-                      {cancelling ? 'Cancelling...' : 'Confirm Cancellation'}
-                    </button>
-                  </div>
-                </form>
-              )}
-
               {/* Order Items & Totals */}
               <div className="pt-4 border-t border-[#E5E5DF] space-y-3 text-[13px]">
                 <div className="space-y-1.5">
@@ -807,7 +646,14 @@ export const AccountAndAdminView: React.FC<AccountAndAdminViewProps> = ({
                     <span>Subtotal: {formatPKR(trackedOrder.subtotalPkr)}</span>
                     {trackedOrder.discountPkr ? (
                       <span className="text-[#2B6E44]">
-                        Discount: −{formatPKR(trackedOrder.discountPkr)}
+                        {trackedOrder.discountType === 'fixed'
+                          ? `Cart Reward (${trackedOrder.rewardSnapshot?.discountTitle || 'Discount'})`
+                          : trackedOrder.discountType === 'threshold'
+                            ? `Cart Reward${trackedOrder.discountPct ? ` (${trackedOrder.discountPct}% OFF)` : ''}`
+                            : trackedOrder.promoCode
+                              ? `Promo (${trackedOrder.promoCode})`
+                              : 'Discount'}
+                        : −{formatPKR(trackedOrder.discountPkr)}
                       </span>
                     ) : null}
                     <span>

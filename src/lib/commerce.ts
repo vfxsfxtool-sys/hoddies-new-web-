@@ -1,5 +1,8 @@
 import {
   CartItem,
+  CartOrderRewardSnapshot,
+  CartRewardMilestone,
+  CartRewardType,
   CheckoutFormInput,
   HeroCollection,
   HoodieCategory,
@@ -8,19 +11,89 @@ import {
   HoodieVariant,
   OrderRecord,
   OrderStatus,
+  ProductRecommendationsConfig,
   SizeStockStatus,
   StoreSettings,
   VariantSizeInventory,
+  WeightUnit,
 } from './types';
 
 export const FREE_SHIPPING_THRESHOLD_PKR = 12000;
 export const STANDARD_SHIPPING_PKR = 350;
 export const DEFAULT_CONFIGURABLE_SIZES: HoodieSize[] = ['S', 'M', 'L', 'XL', 'XXL'];
 export const ALL_STANDARD_SIZES: HoodieSize[] = ['XS', 'S', 'M', 'L', 'XL', 'XXL'];
+export const WEIGHT_UNITS: WeightUnit[] = ['GSM', 'g', 'kg'];
 
 export function formatPKR(amount: number): string {
   const safeAmount = Number.isFinite(amount) ? Math.round(amount) : 0;
   return `PKR ${safeAmount.toLocaleString('en-PK')}`;
+}
+
+export function splitPKR(amount: number): { currency: 'PKR'; amount: string } {
+  const safeAmount = Number.isFinite(amount) ? Math.round(amount) : 0;
+  return {
+    currency: 'PKR',
+    amount: safeAmount.toLocaleString('en-PK'),
+  };
+}
+
+export function formatProductWeight(product?: Partial<HoodieProduct> | null): string {
+  if (!product) return '';
+  if (product.weightValue === null) return '';
+  if (
+    typeof product.weightValue === 'number' &&
+    Number.isFinite(product.weightValue) &&
+    product.weightValue > 0
+  ) {
+    const unit: WeightUnit =
+      product.weightUnit === 'g' || product.weightUnit === 'kg' ? product.weightUnit : 'GSM';
+    const rounded =
+      unit === 'kg' ? Number(product.weightValue.toFixed(3)) : Math.round(product.weightValue * 100) / 100;
+    return `${rounded} ${unit}`;
+  }
+  const specWeight = product.specs?.weight;
+  if (typeof specWeight === 'string') {
+    return specWeight.trim();
+  }
+  if (typeof product.gsm === 'number' && Number.isFinite(product.gsm) && product.gsm > 0) {
+    return `${Math.round(product.gsm)} GSM`;
+  }
+  return '';
+}
+
+export function parseProductWeightFields(product?: Partial<HoodieProduct> | null): {
+  weightValue: string;
+  weightUnit: WeightUnit;
+} {
+  if (!product) return { weightValue: '480', weightUnit: 'GSM' };
+  if (product.weightValue === null) {
+    const fallbackUnit: WeightUnit =
+      product.weightUnit === 'g' || product.weightUnit === 'kg' ? product.weightUnit : 'GSM';
+    return { weightValue: '', weightUnit: fallbackUnit };
+  }
+  if (
+    typeof product.weightValue === 'number' &&
+    Number.isFinite(product.weightValue) &&
+    product.weightValue > 0
+  ) {
+    const unit: WeightUnit =
+      product.weightUnit === 'g' || product.weightUnit === 'kg' ? product.weightUnit : 'GSM';
+    return { weightValue: String(product.weightValue), weightUnit: unit };
+  }
+  const specWeight = typeof product.specs?.weight === 'string' ? product.specs.weight.trim() : '';
+  if (specWeight === '' && Number(product.gsm) === 0) {
+    return { weightValue: '', weightUnit: 'GSM' };
+  }
+  const match = specWeight.match(/^(\d+(?:\.\d+)?)\s*(gsm|g|kg)\b/i);
+  if (match) {
+    const rawUnit = match[2].toLowerCase();
+    const weightUnit: WeightUnit = rawUnit === 'kg' ? 'kg' : rawUnit === 'g' ? 'g' : 'GSM';
+    return { weightValue: match[1], weightUnit };
+  }
+  if (typeof product.gsm === 'number' && Number.isFinite(product.gsm) && product.gsm > 0) {
+    return { weightValue: String(Math.round(product.gsm)), weightUnit: 'GSM' };
+  }
+  return { weightValue: '', weightUnit: 'GSM' };
 }
 
 export const LOW_STOCK_THRESHOLD = 5;
@@ -99,20 +172,42 @@ export function getVariantImages(
   variant?: HoodieVariant | null,
   product?: HoodieProduct | null
 ): string[] {
+  const prodImages = product
+    ? dedupeMediaUrls([
+        product.primaryImageUrl,
+        ...(Array.isArray(product.images) ? product.images : []),
+      ])
+    : [];
+  const prodLead = prodImages[0] || '';
+
   if (variant) {
-    const specific = dedupeMediaUrls([
-      variant.imageUrl,
-      ...(Array.isArray(variant.images) ? variant.images : []),
-    ]);
-    if (specific.length > 0) return specific;
+    const rawExplicit = Array.isArray(variant.images) ? dedupeMediaUrls(variant.images) : [];
+    const rawLead = typeof variant.imageUrl === 'string' ? variant.imageUrl.trim() : '';
+    const specific =
+      rawExplicit.length > 0
+        ? dedupeMediaUrls([
+            ...(rawLead && (!prodLead || rawLead !== prodLead || rawExplicit.includes(rawLead))
+              ? [rawLead]
+              : []),
+            ...rawExplicit,
+          ])
+        : rawLead && !prodImages.includes(rawLead)
+          ? [rawLead]
+          : [];
+
+    const isSingleFallbackCopy =
+      specific.length === 1 && prodImages.length > 1 && Boolean(prodLead) && specific[0] === prodLead;
+
+    if (specific.length >= 2) {
+      return specific;
+    }
+    if (specific.length === 1 && !isSingleFallbackCopy) {
+      return prodImages.length > 1 ? dedupeMediaUrls([specific[0], ...prodImages]) : specific;
+    }
   }
-  if (product) {
-    const prodImages = dedupeMediaUrls([
-      product.primaryImageUrl,
-      ...(Array.isArray(product.images) ? product.images : []),
-    ]);
-    if (prodImages.length > 0) return prodImages;
-  }
+
+  if (prodImages.length > 0) return prodImages;
+  if (variant?.imageUrl) return dedupeMediaUrls([variant.imageUrl]);
   return [];
 }
 
@@ -355,13 +450,40 @@ export interface ThresholdDiscountOptions {
   minSubtotalPkr?: number;
   discountPct?: number;
   maxDiscountPkr?: number;
+  cartRewardsEnabled?: boolean;
+  cartRewardMilestones?: CartRewardMilestone[];
+}
+
+export interface CartRewardsEvaluation {
+  rewardsEnabled: boolean;
+  allMilestones: CartRewardMilestone[];
+  enabledMilestones: CartRewardMilestone[];
+  unlockedMilestones: CartRewardMilestone[];
+  newlyEligibleDiscountMilestone: CartRewardMilestone | null;
+  nextMilestone: CartRewardMilestone | null;
+  freeShippingMilestone: CartRewardMilestone | null;
+  freeShippingUnlocked: boolean;
+  freeShippingTargetPkr: number;
+  freeShippingRemainingPkr: number;
+  freeShippingProgressPct: number;
+  highestDiscountMilestone: CartRewardMilestone | null;
+  discountPkr: number;
+  discountPct: number;
+  discountType?: 'threshold' | 'fixed';
+  discountTitle: string;
+  nextRemainingPkr: number;
+  overallProgressPct: number;
+  markerPositionsPct: number[];
+  shippingPkr: number;
+  rewardSnapshot: CartOrderRewardSnapshot;
 }
 
 export interface CartTotals {
   subtotalPkr: number;
   discountPkr: number;
   discountPct: number;
-  discountType?: 'threshold' | 'promo';
+  discountType?: 'threshold' | 'promo' | 'fixed';
+  discountTitle?: string;
   discountedSubtotalPkr: number;
   thresholdDiscountEnabled: boolean;
   thresholdDiscountApplied: boolean;
@@ -376,17 +498,253 @@ export interface CartTotals {
   freeShippingProgressPct: number;
   totalPkr: number;
   itemCount: number;
+  rewards: CartRewardsEvaluation;
+}
+
+const VALID_REWARD_TYPES: ReadonlySet<CartRewardType> = new Set([
+  'free_shipping',
+  'percentage_discount',
+  'fixed_discount',
+]);
+
+export function formatRewardShortLabel(
+  milestone: Pick<CartRewardMilestone, 'rewardType' | 'discountPct' | 'discountAmountPkr' | 'title'>
+): string {
+  const customTitle = typeof milestone.title === 'string' ? milestone.title.trim() : '';
+  if (customTitle) return customTitle;
+  if (milestone.rewardType === 'free_shipping') {
+    return 'FREE SHIPPING';
+  }
+  if (milestone.rewardType === 'percentage_discount') {
+    const pct = Math.max(0, Math.min(80, Math.round(Number(milestone.discountPct) || 0)));
+    return `${pct}% OFF`;
+  }
+  const amt = Math.max(0, Math.round(Number(milestone.discountAmountPkr) || 0));
+  return `${formatPKR(amt)} OFF`;
+}
+
+export function formatMilestoneUnlockedMessage(milestone: CartRewardMilestone): string {
+  const pct = Math.max(0, Math.min(80, Math.round(Number(milestone.discountPct) || 0)));
+  const amt = Math.max(0, Math.round(Number(milestone.discountAmountPkr) || 0));
+  const rewardLabel = formatRewardShortLabel(milestone);
+  const raw = typeof milestone.message === 'string' ? milestone.message.trim() : '';
+  if (raw) {
+    return raw
+      .replace(/\{pct\}/gi, String(pct))
+      .replace(/\{amount\}/gi, formatPKR(amt))
+      .replace(/\{reward\}/gi, rewardLabel)
+      .replace(/\{(\d+(?:,\d{3})*)\}(\s*%)/g, '$1$2')
+      .replace(/\{(\d+(?:,\d{3})*)\}/g, (_, num: string) =>
+        milestone.rewardType === 'fixed_discount' ? `PKR ${num}` : num
+      );
+  }
+  if (milestone.rewardType === 'free_shipping') {
+    return 'Free Nationwide Delivery unlocked across Pakistan.';
+  }
+  if (milestone.rewardType === 'percentage_discount') {
+    return `Congratulations! You unlocked ${pct}% OFF.`;
+  }
+  return `Congratulations! ${formatPKR(amt)} OFF unlocked.`;
+}
+
+export function computeMilestoneDiscountPkr(
+  milestone: CartRewardMilestone,
+  subtotalPkr: number
+): number {
+  const cleanSubtotal = Math.max(0, Math.round(Number(subtotalPkr) || 0));
+  if (!milestone.enabled || cleanSubtotal <= 0 || cleanSubtotal < milestone.targetSubtotalPkr) {
+    return 0;
+  }
+  if (milestone.rewardType === 'percentage_discount') {
+    const pct = Math.max(0, Math.min(80, Math.round(Number(milestone.discountPct) || 0)));
+    if (pct <= 0) return 0;
+    const raw = Math.round((cleanSubtotal * pct) / 100);
+    const cap = Math.max(0, Math.round(Number(milestone.maxDiscountPkr) || 0));
+    const capped = cap > 0 ? Math.min(raw, cap) : raw;
+    return Math.min(cleanSubtotal, capped);
+  }
+  if (milestone.rewardType === 'fixed_discount') {
+    const fixedAmt = Math.max(0, Math.round(Number(milestone.discountAmountPkr) || 0));
+    if (fixedAmt <= 0) return 0;
+    return Math.min(cleanSubtotal, fixedAmt);
+  }
+  return 0;
+}
+
+export function buildDefaultCartRewardMilestones(
+  settings?: Partial<StoreSettings> | null
+): CartRewardMilestone[] {
+  const freeShipTarget = Math.max(
+    0,
+    Math.round(Number(settings?.freeShippingThresholdPkr ?? FREE_SHIPPING_THRESHOLD_PKR) || 0)
+  );
+  const tier1Active = Boolean(settings?.thresholdDiscountActive);
+  const tier1Target = Math.max(
+    1,
+    Math.round(Number(settings?.thresholdDiscountMinSubtotalPkr ?? 15000) || 15000)
+  );
+  const tier1Pct = Math.max(
+    1,
+    Math.min(80, Math.round(Number(settings?.thresholdDiscountPct ?? 10) || 10))
+  );
+  const tier1Max = Math.max(0, Math.round(Number(settings?.thresholdDiscountMaxPkr ?? 0) || 0));
+  const tier1Msg =
+    typeof settings?.thresholdDiscountMessage === 'string' && settings.thresholdDiscountMessage.trim()
+      ? settings.thresholdDiscountMessage.trim()
+      : 'Congratulations! You unlocked {pct}% OFF automatically.';
+
+  const list: CartRewardMilestone[] = [];
+  if (freeShipTarget > 0) {
+    list.push({
+      id: 'rw-free-shipping',
+      enabled: true,
+      targetSubtotalPkr: freeShipTarget,
+      rewardType: 'free_shipping',
+      title: 'FREE SHIPPING',
+      message: 'Free Nationwide Delivery unlocked across Pakistan.',
+      order: 0,
+    });
+  }
+  list.push({
+    id: 'rw-tier-1',
+    enabled: tier1Active,
+    targetSubtotalPkr: tier1Target,
+    rewardType: 'percentage_discount',
+    discountPct: tier1Pct,
+    maxDiscountPkr: tier1Max,
+    title: `${tier1Pct}% OFF`,
+    message: tier1Msg,
+    order: 1,
+  });
+  list.push({
+    id: 'rw-tier-2',
+    enabled: false,
+    targetSubtotalPkr: Math.max(20000, tier1Target + 5000),
+    rewardType: 'percentage_discount',
+    discountPct: Math.min(80, Math.max(15, tier1Pct + 5)),
+    maxDiscountPkr: 0,
+    title: `${Math.min(80, Math.max(15, tier1Pct + 5))}% OFF`,
+    message: 'Top Reward unlocked — 15% OFF applied automatically.',
+    order: 2,
+  });
+
+  return list.sort((a, b) => a.targetSubtotalPkr - b.targetSubtotalPkr || (a.order ?? 0) - (b.order ?? 0));
+}
+
+export function normalizeCartRewardMilestones(
+  rawList: unknown,
+  fallbackSettings?: Partial<StoreSettings> | null
+): CartRewardMilestone[] {
+  if (!Array.isArray(rawList)) {
+    return buildDefaultCartRewardMilestones(fallbackSettings);
+  }
+  const seen = new Set<string>();
+  const out: CartRewardMilestone[] = [];
+
+  rawList.forEach((rawItem, idx) => {
+    if (!rawItem || typeof rawItem !== 'object') return;
+    const item = rawItem as Partial<CartRewardMilestone>;
+    const rawId = typeof item.id === 'string' && item.id.trim() ? item.id.trim() : `rw-${idx + 1}`;
+    const id = seen.has(rawId) ? `${rawId}-${idx + 1}` : rawId;
+    seen.add(id);
+
+    const rewardType: CartRewardType =
+      item.rewardType && VALID_REWARD_TYPES.has(item.rewardType)
+        ? item.rewardType
+        : 'percentage_discount';
+    const targetSubtotalPkr = Math.max(
+      1,
+      Math.min(10000000, Math.round(Number(item.targetSubtotalPkr) || 1))
+    );
+    const enabled = item.enabled !== false;
+    const order =
+      item.order !== undefined && Number.isFinite(Number(item.order))
+        ? Math.max(0, Math.round(Number(item.order)))
+        : idx;
+
+    const cleanTitle =
+      typeof item.title === 'string' && item.title.trim()
+        ? item.title.trim().slice(0, 36)
+        : undefined;
+    const cleanMessage =
+      typeof item.message === 'string' && item.message.trim()
+        ? item.message.trim().slice(0, 180)
+        : undefined;
+
+    if (rewardType === 'free_shipping') {
+      out.push({
+        id,
+        enabled,
+        targetSubtotalPkr,
+        rewardType,
+        ...(cleanTitle ? { title: cleanTitle } : { title: 'FREE SHIPPING' }),
+        ...(cleanMessage ? { message: cleanMessage } : {}),
+        order,
+      });
+    } else if (rewardType === 'percentage_discount') {
+      const discountPct = Math.max(1, Math.min(80, Math.round(Number(item.discountPct) || 10)));
+      const maxDiscountPkr = Math.max(
+        0,
+        Math.min(10000000, Math.round(Number(item.maxDiscountPkr) || 0))
+      );
+      out.push({
+        id,
+        enabled,
+        targetSubtotalPkr,
+        rewardType,
+        discountPct,
+        maxDiscountPkr,
+        ...(cleanTitle ? { title: cleanTitle } : { title: `${discountPct}% OFF` }),
+        ...(cleanMessage ? { message: cleanMessage } : {}),
+        order,
+      });
+    } else {
+      const hasExplicitAmt =
+        item.discountAmountPkr !== undefined &&
+        item.discountAmountPkr !== null &&
+        String(item.discountAmountPkr).trim() !== '';
+      const parsedAmt = hasExplicitAmt ? Number(item.discountAmountPkr) : 500;
+      const discountAmountPkr = Number.isFinite(parsedAmt)
+        ? Math.max(0, Math.min(1000000, Math.round(parsedAmt)))
+        : 0;
+      out.push({
+        id,
+        enabled,
+        targetSubtotalPkr,
+        rewardType,
+        discountAmountPkr,
+        ...(cleanTitle ? { title: cleanTitle } : { title: `${formatPKR(discountAmountPkr)} OFF` }),
+        ...(cleanMessage ? { message: cleanMessage } : {}),
+        order,
+      });
+    }
+  });
+
+  return out.sort((a, b) => a.targetSubtotalPkr - b.targetSubtotalPkr || (a.order ?? 0) - (b.order ?? 0));
 }
 
 export function getThresholdDiscountOptions(
   settings?: Partial<StoreSettings> | null
 ): ThresholdDiscountOptions {
-  if (!settings) return { active: false, minSubtotalPkr: 0, discountPct: 0, maxDiscountPkr: 0 };
+  if (!settings) {
+    return {
+      active: false,
+      minSubtotalPkr: 0,
+      discountPct: 0,
+      maxDiscountPkr: 0,
+      cartRewardsEnabled: true,
+    };
+  }
+  const milestones = Array.isArray(settings.cartRewardMilestones)
+    ? normalizeCartRewardMilestones(settings.cartRewardMilestones, settings)
+    : undefined;
   return {
     active: Boolean(settings.thresholdDiscountActive),
     minSubtotalPkr: Math.max(0, Math.round(Number(settings.thresholdDiscountMinSubtotalPkr) || 0)),
     discountPct: Math.max(0, Math.min(80, Math.round(Number(settings.thresholdDiscountPct) || 0))),
     maxDiscountPkr: Math.max(0, Math.round(Number(settings.thresholdDiscountMaxPkr) || 0)),
+    cartRewardsEnabled: settings.cartRewardsEnabled !== false,
+    ...(milestones ? { cartRewardMilestones: milestones } : {}),
   };
 }
 
@@ -403,6 +761,234 @@ export function formatThresholdUnlockedMessage(
     return raw.replace(/\{pct\}/gi, String(pct));
   }
   return `Congratulations! You've unlocked ${pct}% OFF.`;
+}
+
+export function computePiecewiseRewardsProgress(
+  subtotalPkr: number,
+  enabledMilestones: CartRewardMilestone[]
+): { overallProgressPct: number; markerPositionsPct: number[] } {
+  const count = enabledMilestones.length;
+  if (count === 0) {
+    return { overallProgressPct: 0, markerPositionsPct: [] };
+  }
+  const markerPositionsPct = enabledMilestones.map((_, idx) =>
+    Number((((idx + 1) / count) * 100).toFixed(2))
+  );
+  const cleanSubtotal = Math.max(0, subtotalPkr);
+  if (cleanSubtotal <= 0) {
+    return { overallProgressPct: 0, markerPositionsPct };
+  }
+
+  let prevTarget = 0;
+  let prevPos = 0;
+  for (let i = 0; i < count; i++) {
+    const target = enabledMilestones[i].targetSubtotalPkr;
+    const pos = markerPositionsPct[i];
+    if (cleanSubtotal < target) {
+      const span = Math.max(1, target - prevTarget);
+      const ratio = Math.max(0, Math.min(1, (cleanSubtotal - prevTarget) / span));
+      return {
+        overallProgressPct: Number((prevPos + ratio * (pos - prevPos)).toFixed(2)),
+        markerPositionsPct,
+      };
+    }
+    prevTarget = target;
+    prevPos = pos;
+  }
+
+  return { overallProgressPct: 100, markerPositionsPct };
+}
+
+export function evaluateCartRewards(
+  subtotalPkr: number,
+  options?: {
+    freeShippingThresholdPkr?: number;
+    standardShippingPkr?: number;
+    thresholdOptions?: ThresholdDiscountOptions;
+  }
+): CartRewardsEvaluation {
+  const cleanSubtotal = Math.max(0, Math.round(Number(subtotalPkr) || 0));
+  const thresholdPkr = Math.max(
+    0,
+    Math.round(Number(options?.freeShippingThresholdPkr ?? FREE_SHIPPING_THRESHOLD_PKR) || 0)
+  );
+  const stdShipPkr = Math.max(
+    0,
+    Math.round(Number(options?.standardShippingPkr ?? STANDARD_SHIPPING_PKR) || 0)
+  );
+  const tOpts = options?.thresholdOptions;
+  const rewardsEnabled = tOpts?.cartRewardsEnabled !== false;
+
+  let allMilestones: CartRewardMilestone[];
+  if (Array.isArray(tOpts?.cartRewardMilestones)) {
+    allMilestones = normalizeCartRewardMilestones(tOpts.cartRewardMilestones, {
+      freeShippingThresholdPkr: thresholdPkr,
+      thresholdDiscountActive: Boolean(tOpts.active),
+      thresholdDiscountMinSubtotalPkr: tOpts.minSubtotalPkr,
+      thresholdDiscountPct: tOpts.discountPct,
+      thresholdDiscountMaxPkr: tOpts.maxDiscountPkr,
+    });
+  } else {
+    allMilestones = [];
+    if (thresholdPkr > 0) {
+      allMilestones.push({
+        id: 'rw-free-shipping',
+        enabled: true,
+        targetSubtotalPkr: thresholdPkr,
+        rewardType: 'free_shipping',
+        title: 'FREE SHIPPING',
+        message: 'Free Nationwide Delivery unlocked across Pakistan.',
+        order: 0,
+      });
+    }
+    const minDisc = Math.max(0, Math.round(Number(tOpts?.minSubtotalPkr) || 0));
+    const discPct = Math.max(0, Math.min(80, Math.round(Number(tOpts?.discountPct) || 0)));
+    if (tOpts?.active && minDisc > 0 && discPct > 0) {
+      allMilestones.push({
+        id: 'rw-tier-1',
+        enabled: true,
+        targetSubtotalPkr: minDisc,
+        rewardType: 'percentage_discount',
+        discountPct: discPct,
+        maxDiscountPkr: Math.max(0, Math.round(Number(tOpts.maxDiscountPkr) || 0)),
+        title: `${discPct}% OFF`,
+        message: `Congratulations! You unlocked ${discPct}% OFF.`,
+        order: 1,
+      });
+    }
+    allMilestones.sort((a, b) => a.targetSubtotalPkr - b.targetSubtotalPkr);
+  }
+
+  const enabledMilestones = rewardsEnabled
+    ? allMilestones.filter((m) => m.enabled && m.targetSubtotalPkr > 0)
+    : [];
+
+  const unlockedMilestones =
+    cleanSubtotal > 0
+      ? enabledMilestones.filter((m) => cleanSubtotal >= m.targetSubtotalPkr)
+      : [];
+
+  const nextMilestone =
+    enabledMilestones.find((m) => cleanSubtotal < m.targetSubtotalPkr) || null;
+
+  // Free Shipping evaluation
+  const freeShippingMilestones = enabledMilestones.filter(
+    (m) => m.rewardType === 'free_shipping'
+  );
+  const lowestFreeShipMilestone = freeShippingMilestones[0] || null;
+
+  let freeShippingTargetPkr = 0;
+  let freeShippingUnlocked = false;
+  if (!rewardsEnabled) {
+    freeShippingTargetPkr = thresholdPkr;
+    freeShippingUnlocked = cleanSubtotal > 0 && (thresholdPkr === 0 || cleanSubtotal >= thresholdPkr);
+  } else if (lowestFreeShipMilestone) {
+    freeShippingTargetPkr = lowestFreeShipMilestone.targetSubtotalPkr;
+    freeShippingUnlocked = cleanSubtotal > 0 && cleanSubtotal >= freeShippingTargetPkr;
+  } else {
+    freeShippingTargetPkr = 0;
+    freeShippingUnlocked = false;
+  }
+
+  const shippingPkr =
+    cleanSubtotal === 0 || freeShippingUnlocked ? 0 : stdShipPkr;
+  const freeShippingRemainingPkr =
+    freeShippingTargetPkr > 0 ? Math.max(0, freeShippingTargetPkr - cleanSubtotal) : 0;
+  const freeShippingProgressPct =
+    freeShippingTargetPkr > 0
+      ? Math.min(100, Math.round((cleanSubtotal / freeShippingTargetPkr) * 100))
+      : freeShippingUnlocked
+        ? 100
+        : 0;
+
+  // Pick single highest saving eligible discount milestone (non-stacking between discount tiers)
+  const discountMilestones = enabledMilestones.filter(
+    (m) => m.rewardType === 'percentage_discount' || m.rewardType === 'fixed_discount'
+  );
+  let highestDiscountMilestone: CartRewardMilestone | null = null;
+  let discountPkr = 0;
+
+  if (cleanSubtotal > 0) {
+    for (const m of discountMilestones) {
+      if (cleanSubtotal < m.targetSubtotalPkr) continue;
+      const saving = computeMilestoneDiscountPkr(m, cleanSubtotal);
+      if (
+        saving > discountPkr ||
+        (saving > 0 &&
+          saving === discountPkr &&
+          highestDiscountMilestone &&
+          m.targetSubtotalPkr > highestDiscountMilestone.targetSubtotalPkr)
+      ) {
+        discountPkr = saving;
+        highestDiscountMilestone = m;
+      }
+    }
+  }
+
+  const discountPct =
+    highestDiscountMilestone?.rewardType === 'percentage_discount'
+      ? Math.max(0, Math.min(80, Math.round(Number(highestDiscountMilestone.discountPct) || 0)))
+      : 0;
+  const discountType: 'threshold' | 'fixed' | undefined =
+    discountPkr > 0 && highestDiscountMilestone
+      ? highestDiscountMilestone.rewardType === 'fixed_discount'
+        ? 'fixed'
+        : 'threshold'
+      : undefined;
+  const discountTitle = highestDiscountMilestone
+    ? formatRewardShortLabel(highestDiscountMilestone)
+    : '';
+
+  const nextRemainingPkr = nextMilestone
+    ? Math.max(0, nextMilestone.targetSubtotalPkr - cleanSubtotal)
+    : 0;
+
+  const { overallProgressPct, markerPositionsPct } = computePiecewiseRewardsProgress(
+    cleanSubtotal,
+    enabledMilestones
+  );
+
+  const rewardSnapshot: CartOrderRewardSnapshot = {
+    freeShippingUnlocked,
+    ...(freeShippingUnlocked && lowestFreeShipMilestone
+      ? { freeShippingMilestoneId: lowestFreeShipMilestone.id }
+      : {}),
+    ...(highestDiscountMilestone && discountPkr > 0
+      ? {
+          discountMilestoneId: highestDiscountMilestone.id,
+          discountRewardType: highestDiscountMilestone.rewardType,
+          discountTitle,
+          discountTargetSubtotalPkr: highestDiscountMilestone.targetSubtotalPkr,
+          ...(discountPct > 0 ? { discountPct } : {}),
+          discountAmountPkr: discountPkr,
+        }
+      : {}),
+    unlockedMilestoneIds: unlockedMilestones.map((m) => m.id),
+  };
+
+  return {
+    rewardsEnabled,
+    allMilestones,
+    enabledMilestones,
+    unlockedMilestones,
+    newlyEligibleDiscountMilestone: highestDiscountMilestone,
+    nextMilestone,
+    freeShippingMilestone: lowestFreeShipMilestone,
+    freeShippingUnlocked,
+    freeShippingTargetPkr,
+    freeShippingRemainingPkr,
+    freeShippingProgressPct,
+    highestDiscountMilestone,
+    discountPkr,
+    discountPct,
+    ...(discountType ? { discountType } : {}),
+    discountTitle,
+    nextRemainingPkr,
+    overallProgressPct,
+    markerPositionsPct,
+    shippingPkr,
+    rewardSnapshot,
+  };
 }
 
 export function calculateCartTotals(
@@ -424,36 +1010,30 @@ export function calculateCartTotals(
     0
   );
 
-  // Automatic Cart Threshold Discount
-  const minThresholdSubtotal = Math.max(
-    0,
-    Math.round(Number(thresholdOptions?.minSubtotalPkr) || 0)
-  );
-  const thresholdPct = Math.max(
-    0,
-    Math.min(80, Math.round(Number(thresholdOptions?.discountPct) || 0))
-  );
-  const maxThresholdCap = Math.max(
-    0,
-    Math.round(Number(thresholdOptions?.maxDiscountPkr) || 0)
-  );
-  const thresholdDiscountEnabled = Boolean(
-    thresholdOptions?.active && thresholdPct > 0 && minThresholdSubtotal > 0
-  );
+  const rewards = evaluateCartRewards(subtotalPkr, {
+    freeShippingThresholdPkr: thresholdPkr,
+    standardShippingPkr,
+    thresholdOptions,
+  });
 
-  const rawThresholdQualified =
-    thresholdDiscountEnabled && subtotalPkr >= minThresholdSubtotal;
-  const uncappedThresholdDiscount = rawThresholdQualified
-    ? Math.round((subtotalPkr * thresholdPct) / 100)
-    : 0;
-  const thresholdDiscountPkr = rawThresholdQualified
-    ? Math.min(
-        subtotalPkr,
-        maxThresholdCap > 0
-          ? Math.min(uncappedThresholdDiscount, maxThresholdCap)
-          : uncappedThresholdDiscount
-      )
-    : 0;
+  const discountMilestones = rewards.enabledMilestones.filter(
+    (m) => m.rewardType === 'percentage_discount' || m.rewardType === 'fixed_discount'
+  );
+  const nextOrActiveDiscountMilestone =
+    rewards.highestDiscountMilestone ||
+    discountMilestones.find((m) => subtotalPkr < m.targetSubtotalPkr) ||
+    discountMilestones[discountMilestones.length - 1] ||
+    null;
+
+  const thresholdDiscountEnabled = Boolean(
+    rewards.rewardsEnabled && discountMilestones.length > 0
+  );
+  const minThresholdSubtotal = nextOrActiveDiscountMilestone?.targetSubtotalPkr || 0;
+  const thresholdPct =
+    nextOrActiveDiscountMilestone?.rewardType === 'percentage_discount'
+      ? Math.max(0, Math.min(80, Math.round(Number(nextOrActiveDiscountMilestone.discountPct) || 0)))
+      : rewards.discountPct;
+  const thresholdDiscountPkr = rewards.discountPkr;
   const thresholdDiscountRemainingPkr = thresholdDiscountEnabled
     ? Math.max(0, minThresholdSubtotal - subtotalPkr)
     : 0;
@@ -462,7 +1042,7 @@ export function calculateCartTotals(
       ? Math.min(100, Math.round((subtotalPkr / minThresholdSubtotal) * 100))
       : 0;
 
-  // Optional Promo Code Discount (never stacked twice with threshold discount)
+  // Optional Promo Code Discount (never stacked twice with automatic reward discount)
   const clampedPromoPct = Math.max(
     0,
     Math.min(80, Number.isFinite(promoDiscountPct) ? Math.round(promoDiscountPct) : 0)
@@ -474,7 +1054,8 @@ export function calculateCartTotals(
 
   let discountPkr = 0;
   let discountPct = 0;
-  let discountType: 'threshold' | 'promo' | undefined;
+  let discountType: 'threshold' | 'promo' | 'fixed' | undefined;
+  let discountTitle = '';
   let thresholdDiscountApplied = false;
 
   if (thresholdDiscountPkr > 0 || promoDiscountPkr > 0) {
@@ -483,28 +1064,25 @@ export function calculateCartTotals(
       discountPkr = promoDiscountPkr;
       discountPct = clampedPromoPct;
       discountType = 'promo';
+      discountTitle = `${clampedPromoPct}% OFF Promo`;
     } else {
       discountPkr = thresholdDiscountPkr;
-      discountPct = thresholdPct;
-      discountType = 'threshold';
+      discountPct = rewards.discountPct;
+      discountType = rewards.discountType || 'threshold';
+      discountTitle = rewards.discountTitle;
       thresholdDiscountApplied = true;
     }
   }
 
   const discountedSubtotalPkr = Math.max(0, subtotalPkr - discountPkr);
-
-  // Free shipping evaluates cleanly and independently against cart subtotal
-  const shippingPkr =
-    subtotalPkr === 0 || subtotalPkr >= thresholdPkr ? 0 : standardShippingPkr;
-  const freeShippingRemainingPkr = Math.max(0, thresholdPkr - subtotalPkr);
-  const freeShippingProgressPct =
-    thresholdPkr > 0 ? Math.min(100, Math.round((subtotalPkr / thresholdPkr) * 100)) : 100;
+  const shippingPkr = rewards.shippingPkr;
 
   return {
     subtotalPkr,
     discountPkr,
     discountPct,
     ...(discountType ? { discountType } : {}),
+    ...(discountTitle ? { discountTitle } : {}),
     discountedSubtotalPkr,
     thresholdDiscountEnabled,
     thresholdDiscountApplied,
@@ -515,10 +1093,11 @@ export function calculateCartTotals(
     thresholdDiscountProgressPct,
     promoDiscountPkr,
     shippingPkr,
-    freeShippingRemainingPkr,
-    freeShippingProgressPct,
+    freeShippingRemainingPkr: rewards.freeShippingRemainingPkr,
+    freeShippingProgressPct: rewards.freeShippingProgressPct,
     totalPkr: discountedSubtotalPkr + shippingPkr,
     itemCount,
+    rewards,
   };
 }
 
@@ -873,7 +1452,23 @@ export function sanitizeOrderForTracking(
     },
     items: order.items,
     subtotalPkr: order.subtotalPkr,
-    ...(order.discountPkr ? { discountPkr: order.discountPkr, promoCode: order.promoCode } : {}),
+    ...(order.discountPkr
+      ? {
+          discountPkr: order.discountPkr,
+          ...(order.discountPct !== undefined ? { discountPct: order.discountPct } : {}),
+          ...(order.discountType ? { discountType: order.discountType } : {}),
+          ...(order.discountedSubtotalPkr !== undefined
+            ? { discountedSubtotalPkr: order.discountedSubtotalPkr }
+            : {}),
+          ...(order.thresholdMinSubtotalPkr !== undefined
+            ? { thresholdMinSubtotalPkr: order.thresholdMinSubtotalPkr }
+            : {}),
+          ...(order.rewardSnapshot ? { rewardSnapshot: order.rewardSnapshot } : {}),
+          ...(order.promoCode ? { promoCode: order.promoCode } : {}),
+        }
+      : order.rewardSnapshot
+        ? { rewardSnapshot: order.rewardSnapshot }
+        : {}),
     shippingPkr: order.shippingPkr,
     totalPkr: order.totalPkr,
     ...(order.cancelledAt ? { cancelledAt: order.cancelledAt } : {}),
@@ -985,7 +1580,10 @@ export function resolveCollectionProducts(
   if (products.length === 0) return [];
   const lead = products.find((p) => p.id === collection.productId);
   const assigned = products.filter(
-    (p) => p.collectionId === collection.id && p.id !== collection.productId
+    (p) =>
+      p.featuredInHero === true &&
+      p.collectionId === collection.id &&
+      p.id !== collection.productId
   );
 
   if (lead) {
@@ -994,7 +1592,8 @@ export function resolveCollectionProducts(
   if (assigned.length > 0) {
     return assigned;
   }
-  return [products[0]];
+  const heroEligible = products.filter((p) => p.featuredInHero === true);
+  return heroEligible.length > 0 ? [heroEligible[0]] : [products[0]];
 }
 
 const VALID_CATEGORIES: ReadonlySet<HoodieCategory> = new Set([
@@ -1065,7 +1664,12 @@ export function normalizeStoreSettings(
   defaults: StoreSettings
 ): StoreSettings {
   if (!raw || typeof raw !== 'object') {
-    return { ...defaults };
+    return {
+      ...defaults,
+      cartRewardMilestones: Array.isArray(defaults.cartRewardMilestones)
+        ? defaults.cartRewardMilestones
+        : buildDefaultCartRewardMilestones(defaults),
+    };
   }
   const str = (val: unknown, fallback: string) =>
     typeof val === 'string' && val.trim().length > 0 ? val : fallback;
@@ -1089,6 +1693,7 @@ export function normalizeStoreSettings(
     showNewArrivals: bool(raw.showNewArrivals, defaults.showNewArrivals),
     showCollectionsCampaign: bool(raw.showCollectionsCampaign, defaults.showCollectionsCampaign),
     showCraftBreakdown: bool(raw.showCraftBreakdown, defaults.showCraftBreakdown),
+    showInstagramFeed: bool(raw.showInstagramFeed, defaults.showInstagramFeed ?? true),
     showBestSellers: bool(raw.showBestSellers, defaults.showBestSellers),
     showAtelierSection: bool(raw.showAtelierSection, defaults.showAtelierSection),
     showWhatsappHelpline: bool(raw.showWhatsappHelpline, defaults.showWhatsappHelpline),
@@ -1132,6 +1737,69 @@ export function normalizeStoreSettings(
       raw.thresholdDiscountMessage,
       defaults.thresholdDiscountMessage || 'Congratulations! You unlocked {pct}% OFF.'
     ),
+    cartRewardsEnabled: bool(
+      raw.cartRewardsEnabled,
+      defaults.cartRewardsEnabled ?? true
+    ),
+    cartRewardsRotatingMessagesEnabled: bool(
+      raw.cartRewardsRotatingMessagesEnabled,
+      defaults.cartRewardsRotatingMessagesEnabled ?? true
+    ),
+    cartRewardMilestones: Array.isArray(raw.cartRewardMilestones)
+      ? normalizeCartRewardMilestones(raw.cartRewardMilestones, {
+          freeShippingThresholdPkr: num(
+            raw.freeShippingThresholdPkr,
+            defaults.freeShippingThresholdPkr
+          ),
+          thresholdDiscountActive: bool(
+            raw.thresholdDiscountActive,
+            defaults.thresholdDiscountActive
+          ),
+          thresholdDiscountMinSubtotalPkr: num(
+            raw.thresholdDiscountMinSubtotalPkr,
+            defaults.thresholdDiscountMinSubtotalPkr,
+            0,
+            10000000
+          ),
+          thresholdDiscountPct: num(raw.thresholdDiscountPct, defaults.thresholdDiscountPct, 0, 80),
+          thresholdDiscountMaxPkr: num(
+            raw.thresholdDiscountMaxPkr,
+            defaults.thresholdDiscountMaxPkr ?? 0,
+            0,
+            10000000
+          ),
+          thresholdDiscountMessage: allowEmptyStr(
+            raw.thresholdDiscountMessage,
+            defaults.thresholdDiscountMessage || 'Congratulations! You unlocked {pct}% OFF.'
+          ),
+        })
+      : buildDefaultCartRewardMilestones({
+          freeShippingThresholdPkr: num(
+            raw.freeShippingThresholdPkr,
+            defaults.freeShippingThresholdPkr
+          ),
+          thresholdDiscountActive: bool(
+            raw.thresholdDiscountActive,
+            defaults.thresholdDiscountActive
+          ),
+          thresholdDiscountMinSubtotalPkr: num(
+            raw.thresholdDiscountMinSubtotalPkr,
+            defaults.thresholdDiscountMinSubtotalPkr,
+            0,
+            10000000
+          ),
+          thresholdDiscountPct: num(raw.thresholdDiscountPct, defaults.thresholdDiscountPct, 0, 80),
+          thresholdDiscountMaxPkr: num(
+            raw.thresholdDiscountMaxPkr,
+            defaults.thresholdDiscountMaxPkr ?? 0,
+            0,
+            10000000
+          ),
+          thresholdDiscountMessage: allowEmptyStr(
+            raw.thresholdDiscountMessage,
+            defaults.thresholdDiscountMessage || 'Congratulations! You unlocked {pct}% OFF.'
+          ),
+        }),
     enableCod: bool(raw.enableCod, defaults.enableCod),
     enableJazzCash: bool(raw.enableJazzCash, defaults.enableJazzCash),
     enableEasypaisa: bool(raw.enableEasypaisa, defaults.enableEasypaisa),
@@ -1173,11 +1841,22 @@ export function normalizeSizeInventoryList(rawList: unknown): VariantSizeInvento
 
 export function normalizeVariant(raw: unknown, index: number, fallbackImageUrl = ''): HoodieVariant {
   const v = (raw && typeof raw === 'object' ? raw : {}) as Partial<HoodieVariant>;
-  const images = dedupeMediaUrls([
-    typeof v.imageUrl === 'string' ? v.imageUrl : '',
-    ...(Array.isArray(v.images) ? v.images : []),
-  ]);
-  const leadImage = images[0] || fallbackImageUrl;
+  const rawLead = typeof v.imageUrl === 'string' ? v.imageUrl.trim() : '';
+  const hasExplicitArray = Array.isArray(v.images);
+  const rawArray = hasExplicitArray ? dedupeMediaUrls(v.images as string[]) : [];
+  const explicitImages = hasExplicitArray
+    ? rawArray.length > 0
+      ? dedupeMediaUrls([
+          ...(rawLead && (rawLead !== fallbackImageUrl || rawArray.includes(rawLead))
+            ? [rawLead]
+            : []),
+          ...rawArray,
+        ])
+      : []
+    : rawLead && rawLead !== fallbackImageUrl
+      ? [rawLead]
+      : [];
+  const leadImage = explicitImages[0] || rawLead || fallbackImageUrl;
   const pricePkr =
     v.pricePkr !== undefined && Number.isFinite(Number(v.pricePkr)) && Number(v.pricePkr) > 0
       ? Math.round(Number(v.pricePkr))
@@ -1205,13 +1884,271 @@ export function normalizeVariant(raw: unknown, index: number, fallbackImageUrl =
         : '#EDEBE4',
     ...(typeof v.secondaryHex === 'string' && v.secondaryHex ? { secondaryHex: v.secondaryHex } : {}),
     imageUrl: leadImage,
-    ...(images.length > 0 ? { images } : {}),
+    ...(explicitImages.length > 0 ? { images: explicitImages } : {}),
     ...(typeof v.videoUrl === 'string' && v.videoUrl.trim() ? { videoUrl: v.videoUrl.trim() } : {}),
     ...(typeof v.sku === 'string' && v.sku.trim() ? { sku: v.sku.trim().toUpperCase() } : {}),
     ...(sizeInventory ? { sizeInventory } : {}),
     ...(stock !== undefined ? { stock } : {}),
     ...(pricePkr !== undefined ? { pricePkr } : {}),
     ...(compareAtPkr !== undefined ? { compareAtPkr } : {}),
+  };
+}
+
+export function sanitizeProductRecommendationsConfig(
+  raw: unknown,
+  selfProductId?: string
+): ProductRecommendationsConfig {
+  const cfg =
+    raw && typeof raw === 'object' ? (raw as Partial<ProductRecommendationsConfig>) : {};
+  const dedupeIds = (list: unknown): string[] => {
+    if (!Array.isArray(list)) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of list) {
+      if (typeof item !== 'string') continue;
+      const clean = item.trim();
+      if (!clean || clean === selfProductId || seen.has(clean)) continue;
+      seen.add(clean);
+      out.push(clean);
+    }
+    return out;
+  };
+  const betterDealProductIds = dedupeIds(cfg.betterDealProductIds);
+  const similarProductIds = dedupeIds(cfg.similarProductIds);
+  return {
+    betterDealEnabled: cfg.betterDealEnabled !== false,
+    similarProductsEnabled: cfg.similarProductsEnabled !== false,
+    betterDealProductIds,
+    similarProductIds,
+  };
+}
+
+export function isProductAvailableForRecommendation(
+  product: HoodieProduct,
+  allowOutOfStock = false
+): boolean {
+  if (!product || !product.id) return false;
+  if (allowOutOfStock) return true;
+  return getTotalProductStock(product) > 0;
+}
+
+function getEffectiveProductLowestPrice(product: HoodieProduct): {
+  pricePkr: number;
+  compareAtPkr?: number;
+  discountPct: number;
+} {
+  const def = getDefaultVariant(product);
+  const basePricing = getEffectiveVariantPricing(product, def);
+  if (!Array.isArray(product.variants) || product.variants.length <= 1) {
+    return basePricing;
+  }
+  let best = basePricing;
+  for (const v of product.variants) {
+    if (getVariantStock(v, product) <= 0) continue;
+    const p = getEffectiveVariantPricing(product, v);
+    if (p.pricePkr < best.pricePkr) {
+      best = p;
+    }
+  }
+  return best;
+}
+
+function tokenizeWords(input?: string): Set<string> {
+  if (!input) return new Set();
+  return new Set(
+    input
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((w) => w.length >= 3 && !['100', 'combed', 'hoodie', 'fleece', 'cotton'].includes(w))
+  );
+}
+
+export function scoreProductSimilarity(
+  current: HoodieProduct,
+  candidate: HoodieProduct
+): number {
+  let score = 0;
+  if (candidate.category === current.category) score += 45;
+  if (candidate.collectionId && current.collectionId && candidate.collectionId === current.collectionId) {
+    score += 30;
+  }
+  if (
+    candidate.fitLabel &&
+    current.fitLabel &&
+    candidate.fitLabel.trim().toLowerCase() === current.fitLabel.trim().toLowerCase()
+  ) {
+    score += 12;
+  }
+  const currentFabric = tokenizeWords(current.fabricComposition || current.specs?.cotton);
+  const candidateFabric = tokenizeWords(candidate.fabricComposition || candidate.specs?.cotton);
+  for (const token of candidateFabric) {
+    if (currentFabric.has(token)) {
+      score += 8;
+    }
+  }
+  const currentTitle = tokenizeWords(current.name);
+  const candidateTitle = tokenizeWords(candidate.name);
+  for (const token of candidateTitle) {
+    if (currentTitle.has(token)) {
+      score += 6;
+    }
+  }
+  const currentPrice = getEffectiveProductLowestPrice(current).pricePkr;
+  const candidatePrice = getEffectiveProductLowestPrice(candidate).pricePkr;
+  if (currentPrice > 0 && candidatePrice > 0) {
+    const ratioDiff = Math.abs(currentPrice - candidatePrice) / currentPrice;
+    score += Math.max(0, Math.round((1 - Math.min(1, ratioDiff)) * 15));
+  }
+  if (candidate.isBestSeller) score += 4;
+  if (candidate.isNewArrival) score += 3;
+  return score;
+}
+
+export interface BetterDealRecommendation {
+  product: HoodieProduct;
+  pricePkr: number;
+  compareAtPkr?: number;
+  savingsPkr: number;
+  savingsPct: number;
+  variantDiscountPct: number;
+}
+
+export interface ResolvedProductRecommendations {
+  betterDealEnabled: boolean;
+  similarProductsEnabled: boolean;
+  betterDealSource: 'manual' | 'auto' | 'none';
+  similarSource: 'manual' | 'auto' | 'none';
+  betterDeals: BetterDealRecommendation[];
+  similarProducts: HoodieProduct[];
+}
+
+export function resolveProductRecommendations(
+  currentProduct: HoodieProduct | null | undefined,
+  allProducts: HoodieProduct[],
+  options?: {
+    allowOutOfStock?: boolean;
+    maxBetterDeals?: number;
+    maxSimilar?: number;
+  }
+): ResolvedProductRecommendations {
+  if (!currentProduct || !Array.isArray(allProducts) || allProducts.length === 0) {
+    return {
+      betterDealEnabled: false,
+      similarProductsEnabled: false,
+      betterDealSource: 'none',
+      similarSource: 'none',
+      betterDeals: [],
+      similarProducts: [],
+    };
+  }
+
+  const allowOutOfStock = Boolean(options?.allowOutOfStock);
+  const maxBetterDeals = Math.max(1, options?.maxBetterDeals ?? 2);
+  const maxSimilar = Math.max(1, options?.maxSimilar ?? 8);
+
+  const cfg = sanitizeProductRecommendationsConfig(currentProduct.recommendations, currentProduct.id);
+  const betterDealEnabled = cfg.betterDealEnabled !== false;
+  const similarProductsEnabled = cfg.similarProductsEnabled !== false;
+
+  const eligibleProducts = allProducts.filter(
+    (p) =>
+      p &&
+      p.id !== currentProduct.id &&
+      isProductAvailableForRecommendation(p, allowOutOfStock)
+  );
+  const eligibleById = new Map(eligibleProducts.map((p) => [p.id, p]));
+
+  const currentPrice = getEffectiveProductLowestPrice(currentProduct).pricePkr;
+
+  const toBetterDealItem = (candidate: HoodieProduct): BetterDealRecommendation => {
+    const pricing = getEffectiveProductLowestPrice(candidate);
+    const savingsVsCurrent = currentPrice > pricing.pricePkr ? currentPrice - pricing.pricePkr : 0;
+    const savingsVsCurrentPct =
+      savingsVsCurrent > 0 && currentPrice > 0
+        ? Math.round((savingsVsCurrent / currentPrice) * 100)
+        : 0;
+    return {
+      product: candidate,
+      pricePkr: pricing.pricePkr,
+      ...(pricing.compareAtPkr ? { compareAtPkr: pricing.compareAtPkr } : {}),
+      savingsPkr: savingsVsCurrent,
+      savingsPct: savingsVsCurrentPct > 0 ? savingsVsCurrentPct : pricing.discountPct,
+      variantDiscountPct: pricing.discountPct,
+    };
+  };
+
+  let betterDeals: BetterDealRecommendation[] = [];
+  let betterDealSource: 'manual' | 'auto' | 'none' = 'none';
+
+  if (betterDealEnabled) {
+    const manualBetterIds = cfg.betterDealProductIds || [];
+    if (manualBetterIds.length > 0) {
+      // Strictly ONLY manually attached items — never mix auto items
+      betterDeals = manualBetterIds
+        .map((id) => eligibleById.get(id))
+        .filter((p): p is HoodieProduct => Boolean(p))
+        .map(toBetterDealItem);
+      betterDealSource = betterDeals.length > 0 ? 'manual' : 'none';
+    } else {
+      // Auto fallback: pick relevant lower-priced affordable alternatives
+      const cheaperCandidates = eligibleProducts
+        .map((candidate) => {
+          const item = toBetterDealItem(candidate);
+          return {
+            item,
+            similarity: scoreProductSimilarity(currentProduct, candidate),
+          };
+        })
+        .filter((entry) => entry.item.savingsPkr > 0)
+        .sort((a, b) => {
+          const scoreA = a.similarity + Math.min(40, a.item.savingsPct);
+          const scoreB = b.similarity + Math.min(40, b.item.savingsPct);
+          return scoreB - scoreA || a.item.pricePkr - b.item.pricePkr;
+        });
+
+      if (cheaperCandidates.length > 0) {
+        betterDeals = cheaperCandidates.slice(0, Math.min(1, maxBetterDeals)).map((e) => e.item);
+        betterDealSource = 'auto';
+      }
+    }
+  }
+
+  let similarProducts: HoodieProduct[] = [];
+  let similarSource: 'manual' | 'auto' | 'none' = 'none';
+
+  if (similarProductsEnabled) {
+    const manualSimilarIds = cfg.similarProductIds || [];
+    if (manualSimilarIds.length > 0) {
+      // Strictly ONLY manually attached items — never mix auto items
+      similarProducts = manualSimilarIds
+        .map((id) => eligibleById.get(id))
+        .filter((p): p is HoodieProduct => Boolean(p));
+      similarSource = similarProducts.length > 0 ? 'manual' : 'none';
+    } else {
+      const betterDealIds = new Set(betterDeals.map((b) => b.product.id));
+      const ranked = eligibleProducts
+        .map((candidate) => ({
+          product: candidate,
+          score:
+            scoreProductSimilarity(currentProduct, candidate) +
+            (betterDealIds.has(candidate.id) ? -10 : 0),
+        }))
+        .sort((a, b) => b.score - a.score);
+
+      const nonDuplicate = ranked.filter((r) => !betterDealIds.has(r.product.id));
+      const pool = nonDuplicate.length > 0 ? nonDuplicate : ranked;
+      similarProducts = pool.slice(0, maxSimilar).map((r) => r.product);
+      similarSource = similarProducts.length > 0 ? 'auto' : 'none';
+    }
+  }
+
+  return {
+    betterDealEnabled,
+    similarProductsEnabled,
+    betterDealSource,
+    similarSource,
+    betterDeals,
+    similarProducts,
   };
 }
 
@@ -1272,16 +2209,61 @@ export function normalizeProducts(
             ? dedupeSizes(prod.sizes)
             : [...DEFAULT_CONFIGURABLE_SIZES];
 
+      const rawGsm =
+        prod.gsm !== undefined && prod.gsm !== null && Number.isFinite(Number(prod.gsm))
+          ? Math.max(0, Math.round(Number(prod.gsm)))
+          : 480;
+      const cleanUnit: WeightUnit | undefined =
+        prod.weightUnit === 'GSM' || prod.weightUnit === 'g' || prod.weightUnit === 'kg'
+          ? prod.weightUnit
+          : undefined;
+      const cleanWeightVal =
+        prod.weightValue === null
+          ? null
+          : typeof prod.weightValue === 'number' && Number.isFinite(prod.weightValue)
+            ? Math.max(0, prod.weightValue)
+            : undefined;
+      const rawSpecsObj = prod.specs && typeof prod.specs === 'object' ? prod.specs : undefined;
+      const cleanSpecsWeight =
+        typeof rawSpecsObj?.weight === 'string'
+          ? rawSpecsObj.weight.trim()
+          : rawGsm > 0
+            ? `${rawGsm} GSM`
+            : '';
+      const cleanFabric =
+        typeof prod.fabricComposition === 'string'
+          ? prod.fabricComposition.trim()
+          : '100% Combed Pakistani Cotton Fleece';
+      const cleanSpecsCotton =
+        typeof rawSpecsObj?.cotton === 'string'
+          ? rawSpecsObj.cotton.trim()
+          : cleanFabric;
+      const cleanRecommendations =
+        prod.recommendations && typeof prod.recommendations === 'object'
+          ? sanitizeProductRecommendationsConfig(prod.recommendations, prod.id)
+          : undefined;
+
       const baseNormalized: HoodieProduct = {
         ...prod,
         pricePkr,
         ...(compareAtPkr ? { compareAtPkr } : { compareAtPkr: undefined }),
-        gsm: Number.isFinite(Number(prod.gsm)) ? Math.max(200, Number(prod.gsm)) : 480,
+        gsm: rawGsm,
+        ...(cleanWeightVal !== undefined ? { weightValue: cleanWeightVal } : {}),
+        ...(cleanUnit ? { weightUnit: cleanUnit } : {}),
+        fabricComposition: cleanFabric,
+        specs: {
+          weight: cleanSpecsWeight,
+          cotton: cleanSpecsCotton,
+          shrinkage: typeof rawSpecsObj?.shrinkage === 'string' && rawSpecsObj.shrinkage.trim()
+            ? rawSpecsObj.shrinkage.trim()
+            : 'Pre-shrunk',
+        },
         stock: Number.isFinite(Number(prod.stock)) ? Math.max(0, Number(prod.stock)) : 0,
         sizes,
         variants,
         ...(images.length > 0 ? { images, primaryImageUrl: prod.primaryImageUrl || images[0] } : {}),
         ...(videos.length > 0 ? { videos, videoUrl: prod.videoUrl || videos[0] } : {}),
+        ...(cleanRecommendations ? { recommendations: cleanRecommendations } : {}),
       };
       return {
         ...baseNormalized,
@@ -1307,4 +2289,21 @@ export function normalizeCollections(
       )
   );
   return valid.length > 0 ? valid : fallback;
+}
+
+export function validateNewsletterEmail(
+  rawEmail: string,
+  existingSubscribers: string[] = []
+): { ok: true; email: string } | { ok: false; error: string } {
+  const email = String(rawEmail || '').trim().toLowerCase();
+  if (!email) {
+    return { ok: false, error: 'Please enter your email address.' };
+  }
+  if (email.length > 160 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return { ok: false, error: 'Enter a valid email address (e.g. name@example.com).' };
+  }
+  if (existingSubscribers.some((s) => String(s).trim().toLowerCase() === email)) {
+    return { ok: false, error: 'This email is already subscribed to ZORVIQUE drops.' };
+  }
+  return { ok: true, email };
 }

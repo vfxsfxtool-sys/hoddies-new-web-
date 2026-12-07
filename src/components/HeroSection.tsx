@@ -3,6 +3,7 @@ import { ChevronLeft, ChevronRight, Pause, Play } from 'lucide-react';
 import { DEFAULT_STORE_SETTINGS } from '../lib/catalog';
 import {
   formatPKR,
+  formatProductWeight,
   getDefaultVariant,
   getEffectiveVariantPricing,
   getVariantImages,
@@ -365,25 +366,30 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
             <span className="hidden sm:inline">380 GSM</span>
             <span className="hidden sm:inline">420 GSM</span>
             <span className="text-[#111111] font-medium">
-              {activeProduct.gsm} GSM · {activeProduct.fitLabel}
+              {[formatProductWeight(activeProduct), activeProduct.fitLabel].filter(Boolean).join(' · ')}
             </span>
             <span className="hidden sm:inline">500 GSM</span>
             <span className="hidden sm:inline">520 GSM</span>
           </div>
           <div className="mt-1 text-center sm:text-right font-mono text-[10px] text-[#76766F]">
-            XS – XXL · {activeProduct.fabricComposition}
+            {[
+              'XS – XXL',
+              activeProduct.specs?.cotton || activeProduct.fabricComposition,
+            ]
+              .filter(Boolean)
+              .join(' · ')}
           </div>
         </div>
 
         {/* Bottom Info & Action Strip */}
-        <div className="grid grid-cols-1 md:grid-cols-12 items-center gap-6 pt-3 border-t border-[#E5E5DF]">
+        <div className="grid grid-cols-1 md:grid-cols-12 items-start md:items-center gap-5 md:gap-6 pt-3 border-t border-[#E5E5DF]">
           {/* Product Summary & Collection Pieces */}
-          <div className="md:col-span-5 space-y-2">
-            <p className="text-[14px] leading-relaxed text-[#2D2D2A] max-w-md">
+          <div className="md:col-span-6 min-w-0 space-y-2.5">
+            <p className="text-[14px] leading-relaxed text-[#2D2D2A] max-w-lg break-words">
               <button
                 type="button"
                 onClick={() => onSelectProduct(activeProduct, activeVariant.id)}
-                className="font-semibold text-[#111111] underline underline-offset-4 decoration-[#111111]/40 hover:decoration-[#111111] mr-1.5"
+                className="font-semibold text-[#111111] underline underline-offset-4 decoration-[#111111]/40 hover:decoration-[#111111] mr-1.5 text-left"
               >
                 The {activeProduct.name}.
               </button>
@@ -399,7 +405,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                       key={item.id}
                       type="button"
                       onClick={() => handleSelectCollectionProduct(item.id, idx)}
-                      className={`px-2 py-0.5 rounded-full transition-colors ${
+                      className={`max-w-[210px] truncate px-2 py-0.5 rounded-full transition-colors ${
                         isCurrent
                           ? 'bg-[#111111] text-[#F7F7F5]'
                           : 'bg-[#EFEFEA] text-[#52524E] hover:text-[#111111]'
@@ -413,58 +419,73 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
             )}
           </div>
 
-          {/* Color Swatches + Active Color Name */}
-          <div className="md:col-span-3 flex items-center gap-3">
-            <div className="flex items-center gap-2">
-              {activeProduct.variants.map((variant) => {
-                const isSelected = variant.id === activeVariant.id;
-                return (
-                  <button
-                    key={variant.id}
-                    type="button"
-                    aria-label={`Select color ${variant.colorName}`}
-                    aria-pressed={isSelected}
-                    onClick={() =>
-                      setSelectedVariantByProduct((prev) => ({
-                        ...prev,
-                        [activeProduct.id]: variant.id,
-                      }))
-                    }
-                    className={`w-7 h-7 rounded-full p-0.5 border transition-transform ${
-                      isSelected
-                        ? 'border-[#111111] scale-110'
-                        : 'border-[#CCCCCC] hover:scale-105'
-                    }`}
-                  >
-                    <span
-                      className="block w-full h-full rounded-full border border-black/10"
-                      style={{ backgroundColor: variant.swatchHex }}
-                    />
-                  </button>
-                );
-              })}
+          {/* Right: Color Swatches Row + Shop CTA Cleanly Positioned Below */}
+          <div className="md:col-span-6 min-w-0 flex flex-col items-start md:items-end gap-3.5">
+            <div
+              data-testid="hero-swatches-row"
+              className="flex flex-wrap items-center gap-3 md:justify-end max-w-full"
+            >
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {activeProduct.variants.map((variant) => {
+                  const isSelected = variant.id === activeVariant.id;
+                  return (
+                    <button
+                      key={variant.id}
+                      type="button"
+                      aria-label={`Select color ${variant.colorName}`}
+                      aria-pressed={isSelected}
+                      onClick={() =>
+                        setSelectedVariantByProduct((prev) => ({
+                          ...prev,
+                          [activeProduct.id]: variant.id,
+                        }))
+                      }
+                      className={`w-7 h-7 rounded-full p-0.5 border transition-transform ${
+                        isSelected
+                          ? 'border-[#111111] scale-110'
+                          : 'border-[#CCCCCC] hover:scale-105'
+                      }`}
+                    >
+                      <span
+                        className="block w-full h-full rounded-full border border-black/10"
+                        style={{ backgroundColor: variant.swatchHex }}
+                      />
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="min-w-0 text-[12px] leading-tight">
+                <p className="font-medium text-[#111111] truncate">{activeVariant.colorName}</p>
+                <button
+                  type="button"
+                  onClick={() => onSelectProduct(activeProduct, activeVariant.id)}
+                  className="text-[#6E6E68] hover:text-[#111111] underline underline-offset-2 whitespace-nowrap"
+                >
+                  Full details
+                </button>
+              </div>
             </div>
-            <div className="text-[12px] leading-tight">
-              <p className="font-medium text-[#111111]">{activeVariant.colorName}</p>
+
+            <div className="w-full flex items-center justify-start md:justify-end min-w-0">
               <button
                 type="button"
+                data-testid="hero-shop-button"
                 onClick={() => onSelectProduct(activeProduct, activeVariant.id)}
-                className="text-[#6E6E68] hover:text-[#111111] underline underline-offset-2"
+                title={`Shop ${activeProduct.name} · ${formatPKR(activePricing?.pricePkr ?? activeProduct.pricePkr)}`}
+                className="inline-flex items-center gap-1.5 w-fit max-w-full overflow-hidden px-4 sm:px-5 py-2.5 text-[13px] font-semibold text-[#F7F7F5] bg-[#111111] rounded-full hover:bg-[#2A2A27] transition-colors font-mono tabular-nums leading-none"
               >
-                Full details
+                <span className="shrink-0">Shop</span>
+                <span className="min-w-0 max-w-[165px] sm:max-w-[230px] truncate">
+                  {activeProduct.name}
+                </span>
+                <span aria-hidden="true" className="shrink-0 opacity-60">
+                  ·
+                </span>
+                <span className="shrink-0 whitespace-nowrap">
+                  {formatPKR(activePricing?.pricePkr ?? activeProduct.pricePkr)}
+                </span>
               </button>
             </div>
-          </div>
-
-          {/* Primary Shop CTA */}
-          <div className="md:col-span-4 flex items-center md:justify-end gap-3">
-            <button
-              type="button"
-              onClick={() => onSelectProduct(activeProduct, activeVariant.id)}
-              className="px-5 py-2.5 text-[13px] font-semibold text-[#F7F7F5] bg-[#111111] rounded-full hover:bg-[#2A2A27] transition-colors whitespace-nowrap shrink-0 font-mono tabular-nums"
-            >
-              Shop {activeProduct.name} · {formatPKR(activePricing?.pricePkr ?? activeProduct.pricePkr)}
-            </button>
           </div>
         </div>
       </div>

@@ -1,11 +1,14 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowDown,
   ArrowLeft,
+  ArrowUp,
   Check,
   ExternalLink,
   Eye,
   EyeOff,
+  Gift,
   ImagePlus,
   Layers,
   Lock,
@@ -18,6 +21,8 @@ import {
   Search,
   ShieldCheck,
   ShoppingBag,
+  Sparkles,
+  Star,
   Tag,
   Trash2,
   Users,
@@ -28,8 +33,11 @@ import {
 import { CAMPAIGN_IMAGES, DEFAULT_STORE_SETTINGS } from '../lib/catalog';
 import {
   buildAdminOrderWhatsAppUrl,
+  buildDefaultCartRewardMilestones,
   computeAdminStats,
   formatPKR,
+  formatProductWeight,
+  formatRewardShortLabel,
   getDefaultVariant,
   getEffectiveVariantPricing,
   getPrimaryProductImage,
@@ -38,27 +46,50 @@ import {
   hasVariantLevelStock,
   hasVariantSizeInventory,
   isLowStockProduct,
+  normalizeCartRewardMilestones,
 } from '../lib/commerce';
+import { AdminPortalTab, getAllowedTabsForRole } from '../lib/team';
 import {
+  AdminRole,
+  CartRewardMilestone,
+  CartRewardType,
   HeroCollection,
   HoodieCategory,
   HoodieProduct,
   OrderRecord,
   OrderStatus,
+  ProductReview,
+  ReviewStatus,
   StoreSettings,
 } from '../lib/types';
 import { AdminOrderDetailModal } from './AdminOrderDetailModal';
 import { AdminProductFormModal } from './AdminProductFormModal';
+import { AdminSalesReportView } from './AdminSalesReportView';
+import { AdminTeamManagementView } from './AdminTeamManagementView';
+import { CartRewardsProgress } from './CartRewardsProgress';
+import { CustomerGrowthChart } from './CustomerGrowthChart';
 import { SafeImage } from './SafeImage';
 
 interface AdminPortalViewProps {
   adminToken: string | null;
-  onAuthenticated: (token: string) => void;
-  onSignOut: () => void;
+  adminRole?: AdminRole;
+  adminUserEmail?: string;
+  adminMemberName?: string;
+  portalMode?: 'admin' | 'manager';
+  sessionNotice?: string | null;
+  onSwitchPortal?: (target: 'admin' | 'manager') => void;
+  onAuthenticated: (auth: {
+    token: string;
+    role: AdminRole;
+    email: string;
+    name: string;
+  }) => void;
+  onSignOut: (reason?: string) => void;
   hoodies: HoodieProduct[];
   collections: HeroCollection[];
   orders: OrderRecord[];
   subscribers: string[];
+  reviews?: ProductReview[];
   settings: StoreSettings;
   onBackHome: () => void;
   onSyncStore: () => Promise<void>;
@@ -75,6 +106,8 @@ interface AdminPortalViewProps {
     updates: { name: string; productId: string; tagline?: string }
   ) => Promise<void>;
   onUpdateSettings: (updates: Partial<StoreSettings>) => Promise<void>;
+  onModerateReview?: (reviewId: string, status: ReviewStatus) => Promise<void>;
+  onDeleteReview?: (reviewId: string) => Promise<void>;
   onUploadMedia?: (file: File) => Promise<string>;
 }
 
@@ -87,19 +120,23 @@ const ORDER_STATUSES: OrderStatus[] = [
 ];
 const CATEGORIES: HoodieCategory[] = ['Heavyweight', 'Oversized', 'Zip-Up', 'Essential'];
 
-type AdminTab = 'dashboard' | 'products' | 'orders' | 'settings';
+type AdminTab = AdminPortalTab;
 type SettingsSection =
   | 'hero'
   | 'sections'
   | 'media'
   | 'shipping'
+  | 'rewards'
   | 'payments'
   | 'promo';
 
 const TAB_LABELS: Record<AdminTab, string> = {
+  report: 'Report',
   dashboard: 'Dashboard',
   products: 'Products',
   orders: 'Orders',
+  reviews: 'Reviews',
+  team: 'Team',
   settings: 'Settings',
 };
 
@@ -108,18 +145,26 @@ const SETTINGS_SECTIONS: { id: SettingsSection; label: string }[] = [
   { id: 'sections', label: 'Sections & Copy' },
   { id: 'media', label: 'Campaign Media' },
   { id: 'shipping', label: 'Shipping & Delivery' },
+  { id: 'rewards', label: 'Cart Rewards & Promotions' },
   { id: 'payments', label: 'Payments & Checkout' },
-  { id: 'promo', label: 'Promo, Footer & Subscribers' },
+  { id: 'promo', label: 'Promo Codes & Footer' },
 ];
 
 export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
   adminToken,
+  adminRole = 'owner',
+  adminUserEmail,
+  adminMemberName,
+  portalMode = 'admin',
+  sessionNotice,
+  onSwitchPortal,
   onAuthenticated,
   onSignOut,
   hoodies,
   collections,
   orders,
   subscribers,
+  reviews = [],
   settings,
   onBackHome,
   onSyncStore,
@@ -129,9 +174,14 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
   onDeleteProduct,
   onUpdateCollection,
   onUpdateSettings,
+  onModerateReview,
+  onDeleteReview,
   onUploadMedia,
 }) => {
-  const [activeTab, setActiveTab] = useState<AdminTab>('dashboard');
+  const allowedTabs = useMemo(() => getAllowedTabsForRole(adminRole), [adminRole]);
+  const [activeTab, setActiveTab] = useState<AdminTab>(() =>
+    adminRole === 'owner' ? 'report' : 'products'
+  );
   const [authStatusLoading, setAuthStatusLoading] = useState(true);
   const [configured, setConfigured] = useState(true);
   const [adminEmail, setAdminEmail] = useState('vfxsfxtool@gmail.com');
@@ -143,6 +193,17 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authSubmitting, setAuthSubmitting] = useState(false);
+
+  // Manager Invitation Acceptance State (?invite=... or Supabase #access_token=...&type=invite)
+  const [inviteTokenParam, setInviteTokenParam] = useState<string | null>(null);
+  const [supabaseInviteAccessToken, setSupabaseInviteAccessToken] = useState<string | null>(null);
+  const [inviteInfo, setInviteInfo] = useState<{ email: string; name: string } | null>(null);
+  const [inviteCheckLoading, setInviteCheckLoading] = useState(false);
+  const [inviteError, setInviteError] = useState<string | null>(null);
+  const [inviteNameInput, setInviteNameInput] = useState('Store Manager');
+  const [invitePasswordInput, setInvitePasswordInput] = useState('');
+  const [inviteConfirmInput, setInviteConfirmInput] = useState('');
+  const [inviteSubmitting, setInviteSubmitting] = useState(false);
 
   const [syncing, setSyncing] = useState(false);
 
@@ -158,6 +219,10 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
   const [orderStatusFilter, setOrderStatusFilter] = useState<OrderStatus | 'All'>('All');
   const [selectedOrderDetail, setSelectedOrderDetail] = useState<OrderRecord | null>(null);
 
+  // Reviews Filter & Moderation State
+  const [reviewFilter, setReviewFilter] = useState<'all' | ReviewStatus>('all');
+  const [moderatingReviewId, setModeratingReviewId] = useState<string | null>(null);
+
   // Quick Promo Voucher State (Dashboard)
   const [quickPromoCode, setQuickPromoCode] = useState(settings.promoCode);
   const [quickPromoPct, setQuickPromoPct] = useState(String(settings.promoDiscountPct));
@@ -172,6 +237,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
   const [settingsSavedNotice, setSettingsSavedNotice] = useState<string | null>(null);
   const [settingsError, setSettingsError] = useState<string | null>(null);
   const [uploadingCampaignKey, setUploadingCampaignKey] = useState<string | null>(null);
+  const [rewardsPreviewSubtotalPkr, setRewardsPreviewSubtotalPkr] = useState(9800);
 
   // Inline "+ Add Hero Article" Form State inside Hero Section Hoodies & Collections
   const [heroArticleOpen, setHeroArticleOpen] = useState(false);
@@ -199,6 +265,47 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
     setQuickPromoActive(settings.promoActive);
     setSettingsForm(settings);
   }, [settings]);
+
+  useEffect(() => {
+    if (!allowedTabs.includes(activeTab)) {
+      setActiveTab(adminRole === 'owner' ? 'report' : 'products');
+    }
+  }, [adminRole, allowedTabs, activeTab]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const inviteToken = params.get('invite');
+    const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    const sbAccessToken = hashParams.get('access_token');
+    const sbType = hashParams.get('type');
+
+    if (inviteToken) {
+      setInviteTokenParam(inviteToken);
+      setSupabaseInviteAccessToken(null);
+      setInviteCheckLoading(true);
+      setInviteError(null);
+      fetch(`/api/admin/manager/invite/validate?token=${encodeURIComponent(inviteToken)}`)
+        .then(async (res) => {
+          const data = await res.json();
+          if (!res.ok) {
+            throw new Error(data.error || 'Invalid invitation link.');
+          }
+          setInviteInfo({ email: data.email, name: data.name || 'Store Manager' });
+          setInviteNameInput(data.name || 'Store Manager');
+        })
+        .catch((err) => {
+          setInviteError(err instanceof Error ? err.message : 'Invalid invitation link.');
+        })
+        .finally(() => {
+          setInviteCheckLoading(false);
+        });
+    } else if (sbAccessToken && (sbType === 'invite' || sbType === 'recovery' || sbType === 'signup')) {
+      setSupabaseInviteAccessToken(sbAccessToken);
+      setInviteTokenParam(null);
+      setInviteInfo({ email: 'Invited Manager', name: 'Store Manager' });
+    }
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -297,6 +404,16 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
     });
   }, [orders, orderSearch, orderStatusFilter]);
 
+  const pendingReviewsCount = useMemo(
+    () => reviews.filter((r) => r.status === 'pending').length,
+    [reviews]
+  );
+
+  const filteredReviews = useMemo(() => {
+    if (reviewFilter === 'all') return reviews;
+    return reviews.filter((r) => r.status === reviewFilter);
+  }, [reviews, reviewFilter]);
+
   const openAddProductForm = () => {
     setEditingProduct(null);
     setProductFormOpen(true);
@@ -311,20 +428,23 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
     e.preventDefault();
     setAuthError(null);
 
-    if (!configured && passwordInput !== confirmPasswordInput) {
+    const isManagerPortal = portalMode === 'manager';
+    if (!isManagerPortal && !configured && passwordInput !== confirmPasswordInput) {
       setAuthError('Passcodes do not match.');
       return;
     }
 
     setAuthSubmitting(true);
     try {
-      const endpoint = configured ? '/api/admin/auth/login' : '/api/admin/auth/setup';
+      const endpoint =
+        isManagerPortal || configured ? '/api/admin/auth/login' : '/api/admin/auth/setup';
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           email: emailInput.trim(),
           password: passwordInput,
+          ...(isManagerPortal || configured ? { portal: portalMode } : {}),
         }),
       });
       const data = await res.json();
@@ -334,12 +454,73 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
       }
       setPasswordInput('');
       setConfirmPasswordInput('');
-      setConfigured(true);
-      onAuthenticated(data.token);
+      if (!isManagerPortal) {
+        setConfigured(true);
+      }
+      const resolvedRole: AdminRole = data.role === 'manager' ? 'manager' : 'owner';
+      setActiveTab(resolvedRole === 'owner' ? 'report' : 'products');
+      onAuthenticated({
+        token: data.token,
+        role: resolvedRole,
+        email: data.email || emailInput.trim().toLowerCase(),
+        name: data.name || (resolvedRole === 'owner' ? 'Store Owner' : 'Store Manager'),
+      });
     } catch {
       setAuthError('Could not connect to server.');
     } finally {
       setAuthSubmitting(false);
+    }
+  };
+
+  const handleAcceptInviteSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setInviteError(null);
+    if (invitePasswordInput.length < 8) {
+      setInviteError('Password must be at least 8 characters long.');
+      return;
+    }
+    if (invitePasswordInput !== inviteConfirmInput) {
+      setInviteError('Passwords do not match.');
+      return;
+    }
+
+    setInviteSubmitting(true);
+    try {
+      const res = await fetch('/api/admin/manager/accept-invite', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...(inviteTokenParam ? { token: inviteTokenParam } : {}),
+          ...(supabaseInviteAccessToken ? { supabaseAccessToken: supabaseInviteAccessToken } : {}),
+          password: invitePasswordInput,
+          name: inviteNameInput.trim() || 'Store Manager',
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setInviteError(data.error || 'Could not accept invitation.');
+        return;
+      }
+
+      setInvitePasswordInput('');
+      setInviteConfirmInput('');
+      setInviteTokenParam(null);
+      setSupabaseInviteAccessToken(null);
+      setInviteInfo(null);
+      if (typeof window !== 'undefined') {
+        window.history.replaceState({}, '', '/admin');
+      }
+      setActiveTab('products');
+      onAuthenticated({
+        token: data.token,
+        role: 'manager',
+        email: data.email,
+        name: data.name || 'Store Manager',
+      });
+    } catch {
+      setInviteError('Could not connect to server.');
+    } finally {
+      setInviteSubmitting(false);
     }
   };
 
@@ -477,6 +658,132 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
     }
   };
 
+  const resolvedRewardMilestones = useMemo(
+    () => normalizeCartRewardMilestones(settingsForm.cartRewardMilestones, settingsForm),
+    [settingsForm]
+  );
+
+  const syncMilestonesIntoSettings = (
+    rawMilestones: CartRewardMilestone[],
+    base: StoreSettings
+  ): StoreSettings => {
+    const normalized = normalizeCartRewardMilestones(rawMilestones, base);
+    const lowestFreeShip = normalized.find(
+      (m) => m.enabled && m.rewardType === 'free_shipping'
+    );
+    const firstDiscount = normalized.find(
+      (m) =>
+        m.enabled &&
+        (m.rewardType === 'percentage_discount' || m.rewardType === 'fixed_discount')
+    );
+    const firstPctDiscount = normalized.find(
+      (m) => m.enabled && m.rewardType === 'percentage_discount'
+    );
+
+    return {
+      ...base,
+      cartRewardMilestones: normalized,
+      freeShippingThresholdPkr: lowestFreeShip
+        ? lowestFreeShip.targetSubtotalPkr
+        : base.freeShippingThresholdPkr,
+      thresholdDiscountActive: Boolean(firstDiscount),
+      thresholdDiscountMinSubtotalPkr: firstPctDiscount
+        ? firstPctDiscount.targetSubtotalPkr
+        : base.thresholdDiscountMinSubtotalPkr,
+      thresholdDiscountPct: firstPctDiscount
+        ? firstPctDiscount.discountPct ?? base.thresholdDiscountPct
+        : base.thresholdDiscountPct,
+      thresholdDiscountMaxPkr: firstPctDiscount
+        ? firstPctDiscount.maxDiscountPkr ?? 0
+        : base.thresholdDiscountMaxPkr,
+      thresholdDiscountMessage:
+        firstPctDiscount?.message ?? base.thresholdDiscountMessage,
+    };
+  };
+
+  const updateRewardMilestone = (
+    milestoneId: string,
+    patch: Partial<CartRewardMilestone>
+  ) => {
+    setSettingsForm((prev) => {
+      const current = normalizeCartRewardMilestones(prev.cartRewardMilestones, prev);
+      const updated = current.map((m) => (m.id === milestoneId ? { ...m, ...patch } : m));
+      return syncMilestonesIntoSettings(updated, prev);
+    });
+  };
+
+  const handleAddRewardMilestone = () => {
+    setSettingsForm((prev) => {
+      const current = normalizeCartRewardMilestones(prev.cartRewardMilestones, prev);
+      const highestTarget = current.reduce(
+        (max, m) => Math.max(max, m.targetSubtotalPkr),
+        10000
+      );
+      const nextTarget = highestTarget + 5000;
+      const newMilestone: CartRewardMilestone = {
+        id: `rw-${Date.now().toString(36)}`,
+        enabled: true,
+        targetSubtotalPkr: nextTarget,
+        rewardType: 'percentage_discount',
+        discountPct: 10,
+        maxDiscountPkr: 0,
+        title: '10% OFF',
+        message: 'Congratulations! You unlocked {pct}% OFF automatically.',
+        order: current.length,
+      };
+      return syncMilestonesIntoSettings([...current, newMilestone], prev);
+    });
+  };
+
+  const handleDeleteRewardMilestone = (milestoneId: string) => {
+    setSettingsForm((prev) => {
+      const current = normalizeCartRewardMilestones(prev.cartRewardMilestones, prev);
+      const filtered = current.filter((m) => m.id !== milestoneId);
+      return syncMilestonesIntoSettings(filtered, prev);
+    });
+  };
+
+  const handleMoveRewardMilestone = (milestoneId: string, direction: -1 | 1) => {
+    setSettingsForm((prev) => {
+      const current = normalizeCartRewardMilestones(prev.cartRewardMilestones, prev);
+      const idx = current.findIndex((m) => m.id === milestoneId);
+      const swapIdx = idx + direction;
+      if (idx === -1 || swapIdx < 0 || swapIdx >= current.length) return prev;
+      const reordered = [...current];
+      const tempTarget = reordered[idx].targetSubtotalPkr;
+      const targetOther = reordered[swapIdx].targetSubtotalPkr;
+      // Swap display order indices (and if targets differ cleanly, preserve relative order or swap targets)
+      reordered[idx] = {
+        ...reordered[idx],
+        order: swapIdx,
+        targetSubtotalPkr: targetOther === tempTarget ? tempTarget : targetOther,
+      };
+      reordered[swapIdx] = {
+        ...reordered[swapIdx],
+        order: idx,
+        targetSubtotalPkr: targetOther === tempTarget ? targetOther : tempTarget,
+      };
+      return syncMilestonesIntoSettings(reordered, prev);
+    });
+  };
+
+  const handleLoadStarterRewards = () => {
+    setSettingsForm((prev) => {
+      const starter = buildDefaultCartRewardMilestones({
+        ...prev,
+        freeShippingThresholdPkr: prev.freeShippingThresholdPkr || 12000,
+        thresholdDiscountActive: true,
+        thresholdDiscountMinSubtotalPkr: 15000,
+        thresholdDiscountPct: 10,
+      }).map((m) => ({ ...m, enabled: true }));
+      return {
+        ...syncMilestonesIntoSettings(starter, prev),
+        cartRewardsEnabled: true,
+        cartRewardsRotatingMessagesEnabled: true,
+      };
+    });
+  };
+
   const handleSaveStoreSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     setSettingsError(null);
@@ -502,9 +809,179 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
   };
 
   if (!adminToken) {
+    const isInviteFlow = Boolean(inviteTokenParam || supabaseInviteAccessToken);
+    if (isInviteFlow) {
+      return (
+        <section
+          aria-label="ZORVIQUE Manager Invitation Setup"
+          className="w-full min-h-screen bg-[#0B0B0A] text-[#F5F5F2] flex flex-col justify-center px-5 py-12"
+        >
+          <div className="max-w-md w-full mx-auto bg-[#141413] rounded-3xl border border-[#262624] p-7 sm:p-9 shadow-2xl space-y-6">
+            <div className="flex items-center justify-between">
+              <button
+                type="button"
+                onClick={() => {
+                  setInviteTokenParam(null);
+                  setSupabaseInviteAccessToken(null);
+                  setInviteError(null);
+                  if (typeof window !== 'undefined') {
+                    window.history.replaceState({}, '', '/admin');
+                  }
+                }}
+                className="inline-flex items-center gap-2 text-[12px] font-medium text-[#A1A19A] hover:text-[#FFFFFF] transition-colors"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Sign In Instead</span>
+              </button>
+              <span className="font-mono text-[11px] uppercase tracking-[0.14em] text-[#FF7300]">
+                Manager Invite
+              </span>
+            </div>
+
+            <div className="space-y-2.5">
+              <div className="inline-flex items-center justify-center w-11 h-11 rounded-2xl bg-[#FF7300] text-[#0D0D0C] font-display font-extrabold text-lg">
+                <ShieldCheck className="w-5 h-5" />
+              </div>
+              <h1 className="font-display text-2xl font-bold tracking-tight text-[#FFFFFF]">
+                Accept Manager Invitation
+              </h1>
+              <p className="text-[13px] text-[#A1A19A] leading-relaxed">
+                {inviteInfo?.email
+                  ? `Set your personal password for ${inviteInfo.email} to activate your restricted Store Manager access.`
+                  : 'Create your Manager password to activate Store Console access.'}
+              </p>
+            </div>
+
+            {inviteCheckLoading ? (
+              <div className="py-6 text-center text-[13px] text-[#A1A19A]">
+                Verifying invitation link...
+              </div>
+            ) : inviteError && !inviteInfo ? (
+              <div className="space-y-4">
+                <div
+                  role="alert"
+                  className="p-3.5 rounded-xl bg-[#3B1816] border border-[#991B1B]/60 text-[12px] text-[#FCA5A5]"
+                >
+                  {inviteError}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInviteTokenParam(null);
+                    setSupabaseInviteAccessToken(null);
+                    setInviteError(null);
+                    if (typeof window !== 'undefined') {
+                      window.history.replaceState({}, '', '/admin');
+                    }
+                  }}
+                  className="w-full py-2.5 rounded-full bg-[#1C1C1A] border border-[#2D2D2A] text-[13px] font-semibold text-[#FFFFFF]"
+                >
+                  Return to Admin Sign In
+                </button>
+              </div>
+            ) : (
+              <form onSubmit={handleAcceptInviteSubmit} className="space-y-4">
+                {inviteError && (
+                  <div
+                    role="alert"
+                    className="p-3 rounded-xl bg-[#3B1816] border border-[#991B1B]/60 text-[12px] text-[#FCA5A5]"
+                  >
+                    {inviteError}
+                  </div>
+                )}
+
+                {inviteInfo?.email && (
+                  <div>
+                    <label className="block text-[12px] font-medium text-[#D4D4CE] mb-1.5">
+                      Invited Email
+                    </label>
+                    <input
+                      type="email"
+                      readOnly
+                      value={inviteInfo.email}
+                      className="w-full px-4 py-2.5 text-[14px] font-mono bg-[#181816] border border-[#2D2D2A] rounded-xl text-[#A1A19A]"
+                    />
+                  </div>
+                )}
+
+                <div>
+                  <label
+                    htmlFor="invite-manager-name-input"
+                    className="block text-[12px] font-medium text-[#D4D4CE] mb-1.5"
+                  >
+                    Your Name
+                  </label>
+                  <input
+                    id="invite-manager-name-input"
+                    type="text"
+                    required
+                    value={inviteNameInput}
+                    onChange={(e) => setInviteNameInput(e.target.value)}
+                    placeholder="Store Manager"
+                    className="w-full px-4 py-2.5 text-[14px] bg-[#1C1C1A] border border-[#2D2D2A] rounded-xl text-[#FFFFFF] focus:outline-none focus:border-[#FF7300]"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="invite-manager-password"
+                    className="block text-[12px] font-medium text-[#D4D4CE] mb-1.5"
+                  >
+                    Create Password (min 8 chars)
+                  </label>
+                  <input
+                    id="invite-manager-password"
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    minLength={8}
+                    value={invitePasswordInput}
+                    onChange={(e) => setInvitePasswordInput(e.target.value)}
+                    autoComplete="new-password"
+                    placeholder="Enter new password"
+                    className="w-full px-4 py-2.5 text-[14px] bg-[#1C1C1A] border border-[#2D2D2A] rounded-xl text-[#FFFFFF] focus:outline-none focus:border-[#FF7300]"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="invite-manager-password-confirm"
+                    className="block text-[12px] font-medium text-[#D4D4CE] mb-1.5"
+                  >
+                    Confirm Password
+                  </label>
+                  <input
+                    id="invite-manager-password-confirm"
+                    type={showConfirmPassword ? 'text' : 'password'}
+                    required
+                    minLength={8}
+                    value={inviteConfirmInput}
+                    onChange={(e) => setInviteConfirmInput(e.target.value)}
+                    autoComplete="new-password"
+                    placeholder="Confirm password"
+                    className="w-full px-4 py-2.5 text-[14px] bg-[#1C1C1A] border border-[#2D2D2A] rounded-xl text-[#FFFFFF] focus:outline-none focus:border-[#FF7300]"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={inviteSubmitting}
+                  className="w-full py-3 rounded-full bg-[#FF7300] text-[#0D0D0C] text-[13px] font-bold hover:bg-[#FF851F] disabled:opacity-50 transition-colors"
+                >
+                  {inviteSubmitting ? 'Activating Account...' : 'Activate Manager Access'}
+                </button>
+              </form>
+            )}
+          </div>
+        </section>
+      );
+    }
+
+    const isManagerPortal = portalMode === 'manager';
+    const isSetupMode = !isManagerPortal && !configured;
+
     return (
       <section
-        aria-label="ZORVIQUE Admin Sign In"
+        aria-label={isManagerPortal ? 'ZORVIQUE Manager Sign In' : 'ZORVIQUE Admin Sign In'}
         className="w-full min-h-screen bg-[#0B0B0A] text-[#F5F5F2] flex flex-col justify-center px-5 py-12"
       >
         <div className="max-w-md w-full mx-auto bg-[#141413] rounded-3xl border border-[#262624] p-7 sm:p-9 shadow-2xl space-y-6">
@@ -518,25 +995,40 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
               <span>Storefront</span>
             </button>
             <span className="font-mono text-[11px] uppercase tracking-[0.14em] text-[#FF7300]">
-              Store Console
+              {isManagerPortal ? 'Manager Portal' : 'Store Console'}
             </span>
           </div>
 
           <div className="space-y-2.5">
             <div className="inline-flex items-center justify-center w-11 h-11 rounded-2xl bg-[#FF7300] text-[#0D0D0C] font-display font-extrabold text-lg">
-              {configured ? <Lock className="w-5 h-5" /> : <ShieldCheck className="w-5 h-5" />}
+              {isSetupMode ? <ShieldCheck className="w-5 h-5" /> : <Lock className="w-5 h-5" />}
             </div>
             <h1 className="font-display text-2xl font-bold tracking-tight text-[#FFFFFF]">
-              {configured ? 'ZORVIQUE Admin Sign In' : 'Claim ZORVIQUE Admin Access'}
+              {isManagerPortal
+                ? 'ZORVIQUE Manager Sign In'
+                : isSetupMode
+                  ? 'Claim ZORVIQUE Admin Access'
+                  : 'ZORVIQUE Admin Sign In'}
             </h1>
             <p className="text-[13px] text-[#A1A19A] leading-relaxed">
-              {configured
-                ? 'Enter your authorized admin email and passcode to access the Store Console.'
-                : 'One-time setup: enter your authorized admin email and create a private passcode to manage products, hero hoodies, orders, and store settings.'}
+              {isManagerPortal
+                ? 'Sign in with your Store Manager email and password to manage product inventory, fulfill orders, and view reports.'
+                : isSetupMode
+                  ? 'One-time setup: enter your authorized Owner email and create a private passcode to manage products, hero hoodies, orders, and store settings.'
+                  : 'Enter your Store Owner or Manager email and password to access the Store Console.'}
             </p>
           </div>
 
-          {authStatusLoading ? (
+          {sessionNotice && (
+            <div
+              role="alert"
+              className="p-3 rounded-xl bg-[#3B1816] border border-[#991B1B]/60 text-[12px] text-[#FCA5A5]"
+            >
+              {sessionNotice}
+            </div>
+          )}
+
+          {!isManagerPortal && authStatusLoading ? (
             <div className="py-6 text-center text-[13px] text-[#A1A19A]">
               Checking console access...
             </div>
@@ -556,7 +1048,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                   htmlFor="admin-email"
                   className="block text-[12px] font-medium text-[#D4D4CE] mb-1.5"
                 >
-                  Admin Email
+                  {isManagerPortal ? 'Manager Email' : 'Account Email'}
                 </label>
                 <input
                   id="admin-email"
@@ -565,7 +1057,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                   value={emailInput}
                   onChange={(e) => setEmailInput(e.target.value)}
                   autoComplete="email"
-                  placeholder="Enter admin email"
+                  placeholder={isManagerPortal ? 'tempmails47001@gmail.com' : 'Enter Owner or Manager email'}
                   className="w-full px-4 py-2.5 text-[14px] bg-[#1C1C1A] border border-[#2D2D2A] rounded-xl text-[#FFFFFF] placeholder:text-[#6E6E68] focus:outline-none focus:border-[#FF7300]"
                 />
               </div>
@@ -575,18 +1067,18 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                   htmlFor="admin-password"
                   className="block text-[12px] font-medium text-[#D4D4CE] mb-1.5"
                 >
-                  {configured ? 'Passcode' : 'Create Admin Passcode (min 8 chars)'}
+                  {isSetupMode ? 'Create Admin Passcode (min 8 chars)' : 'Password / Passcode'}
                 </label>
                 <div className="relative">
                   <input
                     id="admin-password"
                     type={showPassword ? 'text' : 'password'}
                     required
-                    minLength={configured ? 1 : 8}
+                    minLength={isSetupMode ? 8 : 1}
                     value={passwordInput}
                     onChange={(e) => setPasswordInput(e.target.value)}
-                    autoComplete={configured ? 'current-password' : 'new-password'}
-                    placeholder="Enter passcode"
+                    autoComplete={isSetupMode ? 'new-password' : 'current-password'}
+                    placeholder={isManagerPortal ? 'Enter manager password' : 'Enter password'}
                     className="w-full pl-4 pr-11 py-2.5 text-[14px] bg-[#1C1C1A] border border-[#2D2D2A] rounded-xl text-[#FFFFFF] placeholder:text-[#6E6E68] focus:outline-none focus:border-[#FF7300]"
                   />
                   <button
@@ -605,7 +1097,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                 </div>
               </div>
 
-              {!configured && (
+              {isSetupMode && (
                 <div>
                   <label
                     htmlFor="admin-password-confirm"
@@ -651,10 +1143,28 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
               >
                 {authSubmitting
                   ? 'Verifying...'
-                  : configured
-                    ? 'Unlock Admin Studio'
-                    : 'Set Passcode & Enter Studio'}
+                  : isManagerPortal
+                    ? 'Unlock Manager Console'
+                    : isSetupMode
+                      ? 'Set Passcode & Enter Studio'
+                      : 'Unlock Admin Studio'}
               </button>
+
+              {onSwitchPortal && !isManagerPortal && (
+                <div className="pt-2 border-t border-[#222220] flex items-center justify-between text-[12px] text-[#8E8E87]">
+                  <span>Store Manager account?</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthError(null);
+                      onSwitchPortal('manager');
+                    }}
+                    className="font-mono text-[#FF9D4D] hover:text-[#FFFFFF] underline underline-offset-2"
+                  >
+                    Manager Login (/manager)
+                  </button>
+                </div>
+              )}
             </form>
           )}
         </div>
@@ -690,7 +1200,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
           </div>
 
           <nav aria-label="Admin Navigation" className="space-y-1.5">
-            {(['dashboard', 'products', 'orders', 'settings'] as AdminTab[]).map((tab) => {
+            {allowedTabs.map((tab) => {
               const active = activeTab === tab;
               return (
                 <button
@@ -715,6 +1225,17 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                       {lowStockHoodies.length}
                     </span>
                   )}
+                  {tab === 'reviews' && adminRole === 'owner' && pendingReviewsCount > 0 && (
+                    <span
+                      className={`px-2 py-0.5 text-[10px] font-mono rounded-full ${
+                        active
+                          ? 'bg-[#0D0D0C]/20 text-[#0D0D0C]'
+                          : 'bg-[#271B10] text-[#FF9D4D] border border-[#4D3016]'
+                      }`}
+                    >
+                      {pendingReviewsCount}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -723,8 +1244,14 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
 
         <div className="p-5 border-t border-[#242422] space-y-3">
           <div className="px-1">
-            <p className="text-[12px] font-semibold text-[#FFFFFF] truncate">{adminEmail}</p>
-            <p className="text-[11px] text-[#FF7300]">Store Admin (Owner)</p>
+            <p className="text-[12px] font-semibold text-[#FFFFFF] truncate">
+              {adminUserEmail || adminEmail}
+            </p>
+            <p className="text-[11px] text-[#FF7300]">
+              {adminRole === 'owner'
+                ? 'Store Admin (Owner)'
+                : `${adminMemberName || 'Store Manager'} · Manager`}
+            </p>
           </div>
           <div className="grid grid-cols-2 gap-2">
             <button
@@ -737,7 +1264,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
             </button>
             <button
               type="button"
-              onClick={onSignOut}
+              onClick={() => onSignOut()}
               className="flex items-center justify-center gap-1.5 px-3 py-2 text-[12px] font-medium rounded-xl bg-[#1A1A18] text-[#D4D4CE] border border-[#2C2C29] hover:bg-[#252522] hover:text-[#FFFFFF] transition-colors"
             >
               <LogOut className="w-3.5 h-3.5" />
@@ -754,6 +1281,11 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
           <p className="text-[13px] text-[#A1A19A] font-medium">
             Zorvique <span className="text-[#52524E] mx-1">/</span>{' '}
             <span className="text-[#F5F5F2]">{TAB_LABELS[activeTab]}</span>
+            {adminRole === 'manager' && (
+              <span className="ml-2 px-2 py-0.5 rounded-full text-[10px] font-mono uppercase bg-[#1C1C1A] text-[#FF9D4D] border border-[#2D2D2A]">
+                Manager Access
+              </span>
+            )}
           </p>
 
           <div className="flex items-center gap-2.5">
@@ -785,8 +1317,21 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
         </header>
 
         <main className="flex-1 p-6 md:p-10 max-w-[1320px] w-full mx-auto overflow-y-auto space-y-8">
-          {/* Dashboard Tab */}
-          {activeTab === 'dashboard' && (
+          {/* Report Tab (Owner & Manager Sales & Order Reports) */}
+          {activeTab === 'report' && allowedTabs.includes('report') && (
+            <AdminSalesReportView
+              orders={orders}
+              products={hoodies}
+              onOpenOrdersWithFilter={(status) => {
+                setOrderStatusFilter(status);
+                setActiveTab('orders');
+              }}
+              onSelectOrder={(order) => setSelectedOrderDetail(order)}
+            />
+          )}
+
+          {/* Dashboard Tab (Owner Only) */}
+          {activeTab === 'dashboard' && adminRole === 'owner' && (
             <div className="space-y-8">
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
                 <div className="bg-[#141413] rounded-2xl border border-[#262624] p-6 space-y-3">
@@ -846,6 +1391,14 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                   </p>
                 </div>
               </div>
+
+              <CustomerGrowthChart
+                adminToken={adminToken}
+                ordersCount={orders.length}
+                onSessionExpired={() =>
+                  onSignOut('Your session expired or was revoked. Please sign in again.')
+                }
+              />
 
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
                 {/* Left: Low Stock & Recent Orders Snapshot */}
@@ -1043,6 +1596,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
               <AdminProductFormModal
                 open={productFormOpen}
                 editingProduct={editingProduct}
+                allProducts={hoodies}
                 collections={collections}
                 lowStockThreshold={lowThreshold}
                 onClose={() => {
@@ -1246,28 +1800,42 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                             </td>
                             <td className="py-3.5 px-6">
                               <div className="flex items-center gap-2">
-                                <label htmlFor={`status-${order.id}`} className="sr-only">
-                                  Status for {order.orderNumber}
-                                </label>
-                                <select
-                                  id={`status-${order.id}`}
-                                  value={order.status}
-                                  disabled={order.status === 'Cancelled'}
-                                  onChange={(e) =>
-                                    void onUpdateOrderStatus(order.id, e.target.value as OrderStatus)
-                                  }
-                                  className={`px-3 py-1.5 text-[12px] font-medium border rounded-lg focus:outline-none focus:border-[#FF7300] ${
-                                    order.status === 'Cancelled'
-                                      ? 'bg-[#3B1816]/60 border-[#991B1B]/60 text-[#FCA5A5] cursor-not-allowed'
-                                      : 'bg-[#1C1C1A] border-[#2D2D2A] text-[#FFFFFF]'
-                                  }`}
-                                >
-                                  {ORDER_STATUSES.map((st) => (
-                                    <option key={st} value={st}>
-                                      {st}
-                                    </option>
-                                  ))}
-                                </select>
+                                {adminRole === 'owner' || adminRole === 'manager' ? (
+                                  <>
+                                    <label htmlFor={`status-${order.id}`} className="sr-only">
+                                      Status for {order.orderNumber}
+                                    </label>
+                                    <select
+                                      id={`status-${order.id}`}
+                                      value={order.status}
+                                      disabled={order.status === 'Cancelled'}
+                                      onChange={(e) =>
+                                        void onUpdateOrderStatus(order.id, e.target.value as OrderStatus)
+                                      }
+                                      className={`px-3 py-1.5 text-[12px] font-medium border rounded-lg focus:outline-none focus:border-[#FF7300] ${
+                                        order.status === 'Cancelled'
+                                          ? 'bg-[#3B1816]/60 border-[#991B1B]/60 text-[#FCA5A5] cursor-not-allowed'
+                                          : 'bg-[#1C1C1A] border-[#2D2D2A] text-[#FFFFFF]'
+                                      }`}
+                                    >
+                                      {ORDER_STATUSES.map((st) => (
+                                        <option key={st} value={st}>
+                                          {st}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </>
+                                ) : (
+                                  <span
+                                    className={`px-2.5 py-1 rounded-full text-[11px] font-mono border ${
+                                      order.status === 'Cancelled'
+                                        ? 'bg-[#3B1816]/60 border-[#991B1B]/60 text-[#FCA5A5]'
+                                        : 'bg-[#271B10] border-[#4D3016] text-[#FF9D4D]'
+                                    }`}
+                                  >
+                                    {order.status}
+                                  </span>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => setSelectedOrderDetail(order)}
@@ -1287,8 +1855,182 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
             </div>
           )}
 
-          {/* Settings Tab: Shopify-Style Full Storefront Control */}
-          {activeTab === 'settings' && (
+          {/* Reviews Moderation Tab (Owner Only) */}
+          {activeTab === 'reviews' && adminRole === 'owner' && (
+            <div className="space-y-6">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div>
+                  <h1 className="font-display text-2xl md:text-3xl font-bold text-[#FFFFFF]">
+                    Customer Reviews
+                  </h1>
+                  <p className="text-[13px] text-[#8E8E87] mt-1 font-mono tabular-nums">
+                    {reviews.length} total · {pendingReviewsCount} pending moderation
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {(
+                    [
+                      { id: 'all', label: 'All' },
+                      { id: 'pending', label: 'Pending' },
+                      { id: 'approved', label: 'Approved' },
+                      { id: 'rejected', label: 'Rejected' },
+                    ] as const
+                  ).map((filter) => (
+                    <button
+                      key={filter.id}
+                      type="button"
+                      onClick={() => setReviewFilter(filter.id)}
+                      className={`px-3.5 py-1.5 text-[12px] font-medium rounded-full border transition-colors ${
+                        reviewFilter === filter.id
+                          ? 'bg-[#FF7300] text-[#0D0D0C] border-[#FF7300] font-semibold'
+                          : 'bg-[#141413] text-[#A1A19A] border-[#262624] hover:text-[#FFFFFF]'
+                      }`}
+                    >
+                      {filter.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {filteredReviews.length === 0 ? (
+                <div className="bg-[#141413] rounded-2xl border border-[#262624] p-10 text-center space-y-2">
+                  <Star className="w-7 h-7 text-[#8E8E87] mx-auto" />
+                  <p className="font-display text-base font-semibold text-[#FFFFFF]">
+                    No reviews in this view
+                  </p>
+                  <p className="text-[13px] text-[#8E8E87]">
+                    Verified buyer reviews submitted from Order Confirmation appear here for approval.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-4">
+                  {filteredReviews.map((rev) => {
+                    const busy = moderatingReviewId === rev.id;
+                    return (
+                      <article
+                        key={rev.id}
+                        data-testid={`admin-review-card-${rev.id}`}
+                        className="bg-[#141413] rounded-2xl border border-[#262624] p-5 flex flex-col md:flex-row md:items-center justify-between gap-4"
+                      >
+                        <div className="space-y-2 min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-[#1C1C1A] border border-[#2D2D2A] text-[#FFFFFF]">
+                              {rev.orderNumber}
+                            </span>
+                            <span
+                              className={`text-[11px] font-mono uppercase px-2.5 py-0.5 rounded-full border ${
+                                rev.status === 'approved'
+                                  ? 'bg-[#0E3323] text-[#6EE7B7] border-[#065F46]'
+                                  : rev.status === 'rejected'
+                                    ? 'bg-[#3B1816] text-[#FCA5A5] border-[#991B1B]/60'
+                                    : 'bg-[#33240C] text-[#FCD34D] border-[#92400E]/60'
+                              }`}
+                            >
+                              {rev.status}
+                            </span>
+                            <span className="inline-flex items-center gap-0.5 text-[#FF7300]">
+                              {Array.from({ length: 5 }).map((_, i) => (
+                                <Star
+                                  key={i}
+                                  className={`w-3.5 h-3.5 ${
+                                    i < rev.rating ? 'fill-current' : 'text-[#363632]'
+                                  }`}
+                                />
+                              ))}
+                            </span>
+                          </div>
+                          <div>
+                            <p className="text-[14px] font-semibold text-[#FFFFFF]">
+                              The {rev.productName}
+                              {rev.colorName || rev.size
+                                ? ` · ${[rev.colorName, rev.size].filter(Boolean).join(', ')}`
+                                : ''}
+                            </p>
+                            <p className="text-[12px] text-[#A1A19A]">
+                              By {rev.customerName} · {new Date(rev.createdAt).toLocaleString('en-PK')}
+                            </p>
+                          </div>
+                          <p className="text-[13px] text-[#E5E5DF] leading-relaxed">
+                            “{rev.comment}”
+                          </p>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          {rev.status !== 'approved' && onModerateReview && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={async () => {
+                                setModeratingReviewId(rev.id);
+                                try {
+                                  await onModerateReview(rev.id, 'approved');
+                                } finally {
+                                  setModeratingReviewId(null);
+                                }
+                              }}
+                              className="px-4 py-2 text-[12px] font-bold rounded-full bg-[#0E3323] text-[#6EE7B7] border border-[#065F46] hover:bg-[#144731] disabled:opacity-50 transition-colors"
+                            >
+                              Approve
+                            </button>
+                          )}
+                          {rev.status !== 'rejected' && onModerateReview && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={async () => {
+                                setModeratingReviewId(rev.id);
+                                try {
+                                  await onModerateReview(rev.id, 'rejected');
+                                } finally {
+                                  setModeratingReviewId(null);
+                                }
+                              }}
+                              className="px-4 py-2 text-[12px] font-semibold rounded-full bg-[#1C1C1A] text-[#D4D4CE] border border-[#2D2D2A] hover:border-[#44443F] disabled:opacity-50 transition-colors"
+                            >
+                              Reject
+                            </button>
+                          )}
+                          {onDeleteReview && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              aria-label={`Delete review by ${rev.customerName}`}
+                              onClick={async () => {
+                                setModeratingReviewId(rev.id);
+                                try {
+                                  await onDeleteReview(rev.id);
+                                } finally {
+                                  setModeratingReviewId(null);
+                                }
+                              }}
+                              className="p-2 rounded-full bg-[#3B1816]/60 text-[#FCA5A5] border border-[#991B1B]/60 hover:bg-[#3B1816] disabled:opacity-50 transition-colors"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Team Management Tab (Owner Only) */}
+          {activeTab === 'team' && adminRole === 'owner' && (
+            <AdminTeamManagementView
+              adminToken={adminToken}
+              ownerEmail={adminEmail}
+              onSessionExpired={() =>
+                onSignOut('Your session expired or was revoked. Please sign in again.')
+              }
+            />
+          )}
+
+          {/* Settings Tab: Shopify-Style Full Storefront Control (Owner Only) */}
+          {activeTab === 'settings' && adminRole === 'owner' && (
             <div className="space-y-6">
               <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
                 <div>
@@ -1364,7 +2106,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                           </h2>
                         </div>
                         <p className="text-[12px] text-[#8E8E87] mt-0.5">
-                          Swap Hero hoodies, upload new Hero photos directly, or add a brand-new Hero article.
+                          Only hoodies selected here or marked Hero Eligible appear in the storefront Hero section.
                         </p>
                       </div>
 
@@ -1773,6 +2515,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                           { key: 'showNewArrivals', label: 'New Arrivals Grid' },
                           { key: 'showCollectionsCampaign', label: 'Collections & Worn All Day' },
                           { key: 'showCraftBreakdown', label: 'Craft & GSM Breakdown' },
+                          { key: 'showInstagramFeed', label: 'Instagram Community Feed' },
                           { key: 'showBestSellers', label: 'Best Sellers Row' },
                           { key: 'showAtelierSection', label: 'Faisalabad Atelier Story' },
                           { key: 'showWhatsappHelpline', label: 'Floating WhatsApp Helpline' },
@@ -1827,7 +2570,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                       >
                         {hoodies.map((h) => (
                           <option key={h.id} value={h.id}>
-                            The {h.name} ({h.gsm} GSM · {formatPKR(h.pricePkr)})
+                            The {h.name} ({[formatProductWeight(h), formatPKR(h.pricePkr)].filter(Boolean).join(' · ')})
                           </option>
                         ))}
                       </select>
@@ -1849,7 +2592,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                       >
                         {hoodies.map((h) => (
                           <option key={h.id} value={h.id}>
-                            The {h.name} ({h.gsm} GSM · {formatPKR(h.pricePkr)})
+                            The {h.name} ({[formatProductWeight(h), formatPKR(h.pricePkr)].filter(Boolean).join(' · ')})
                           </option>
                         ))}
                       </select>
@@ -2049,12 +2792,52 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                         type="number"
                         min={0}
                         value={settingsForm.freeShippingThresholdPkr}
-                        onChange={(e) =>
-                          setSettingsForm((s) => ({
-                            ...s,
-                            freeShippingThresholdPkr: Number(e.target.value) || 0,
-                          }))
-                        }
+                        onChange={(e) => {
+                          const nextVal = Math.max(0, Number(e.target.value) || 0);
+                          setSettingsForm((s) => {
+                            const current = normalizeCartRewardMilestones(
+                              s.cartRewardMilestones,
+                              s
+                            );
+                            const freeShipIdx = current.findIndex(
+                              (m) => m.rewardType === 'free_shipping'
+                            );
+                            const nextMilestones =
+                              freeShipIdx >= 0
+                                ? current.map((m, idx) =>
+                                    idx === freeShipIdx
+                                      ? {
+                                          ...m,
+                                          targetSubtotalPkr: Math.max(1, nextVal || 1),
+                                          enabled: nextVal > 0 ? m.enabled : false,
+                                        }
+                                      : m
+                                  )
+                                : nextVal > 0
+                                  ? [
+                                      {
+                                        id: 'rw-free-shipping',
+                                        enabled: true,
+                                        targetSubtotalPkr: nextVal,
+                                        rewardType: 'free_shipping' as const,
+                                        title: 'FREE SHIPPING',
+                                        message:
+                                          'Free Nationwide Delivery unlocked across Pakistan.',
+                                        order: 0,
+                                      },
+                                      ...current,
+                                    ]
+                                  : current;
+                            return {
+                              ...s,
+                              freeShippingThresholdPkr: nextVal,
+                              cartRewardMilestones: normalizeCartRewardMilestones(
+                                nextMilestones,
+                                { ...s, freeShippingThresholdPkr: nextVal }
+                              ),
+                            };
+                          });
+                        }}
                         className="w-full px-3.5 py-2.5 text-[13px] font-mono bg-[#1C1C1A] border border-[#2D2D2A] rounded-xl text-[#FFFFFF] focus:outline-none focus:border-[#FF7300]"
                       />
                     </div>
@@ -2137,7 +2920,476 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                 </form>
               )}
 
-              {/* Section 5: Payments & Checkout */}
+              {/* Section 5: Cart Rewards & Promotions */}
+              {settingsSection === 'rewards' && (
+                <form onSubmit={handleSaveStoreSettings} className="space-y-6">
+                  {/* Master Controls + Interactive Live Preview */}
+                  <div className="bg-[#141413] rounded-2xl border border-[#262624] p-6 space-y-5">
+                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <Gift className="w-4 h-4 text-[#FF7300]" />
+                          <h2 className="font-display text-lg font-bold text-[#FFFFFF]">
+                            Cart Rewards &amp; Promotions
+                          </h2>
+                        </div>
+                        <p className="text-[12px] text-[#8E8E87] mt-0.5 max-w-2xl">
+                          Configure multi-tier shopping cart incentives (Free Shipping, Percentage Off, or Fixed PKR Off). Free shipping combines with discounts, while discount tiers never stack—customers automatically receive the single highest saving.
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          aria-pressed={settingsForm.cartRewardsEnabled !== false}
+                          onClick={() =>
+                            setSettingsForm((s) => ({
+                              ...s,
+                              cartRewardsEnabled: s.cartRewardsEnabled === false,
+                            }))
+                          }
+                          className={`px-4 py-2 text-[12px] font-semibold rounded-full border transition-colors ${
+                            settingsForm.cartRewardsEnabled !== false
+                              ? 'bg-[#0E3323] text-[#6EE7B7] border-[#065F46]'
+                              : 'bg-[#1C1C1A] text-[#A1A19A] border-[#2D2D2A]'
+                          }`}
+                        >
+                          {settingsForm.cartRewardsEnabled !== false
+                            ? 'Rewards System Enabled'
+                            : 'Rewards System Disabled'}
+                        </button>
+
+                        <button
+                          type="button"
+                          aria-pressed={settingsForm.cartRewardsRotatingMessagesEnabled !== false}
+                          onClick={() =>
+                            setSettingsForm((s) => ({
+                              ...s,
+                              cartRewardsRotatingMessagesEnabled:
+                                s.cartRewardsRotatingMessagesEnabled === false,
+                            }))
+                          }
+                          className={`px-4 py-2 text-[12px] font-semibold rounded-full border transition-colors ${
+                            settingsForm.cartRewardsRotatingMessagesEnabled !== false
+                              ? 'bg-[#271B10] text-[#FF9D4D] border-[#FF7300]'
+                              : 'bg-[#1C1C1A] text-[#A1A19A] border-[#2D2D2A]'
+                          }`}
+                        >
+                          {settingsForm.cartRewardsRotatingMessagesEnabled !== false
+                            ? 'Rotating Prompts On'
+                            : 'Rotating Prompts Off'}
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Interactive Live Customer Cart Bar Preview */}
+                    <div className="rounded-2xl bg-[#1A1A18] border border-[#2D2D2A] p-4 space-y-4">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <Sparkles className="w-3.5 h-3.5 text-[#FF7300]" />
+                          <span className="text-[12px] font-semibold text-[#FFFFFF]">
+                            Live Shopping Bag Preview
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {[0, 9800, 12000, 15000, 20000, 25000].map((amt) => (
+                            <button
+                              key={amt}
+                              type="button"
+                              onClick={() => setRewardsPreviewSubtotalPkr(amt)}
+                              className={`px-2.5 py-1 text-[10px] font-mono rounded-full border transition-colors ${
+                                rewardsPreviewSubtotalPkr === amt
+                                  ? 'bg-[#FF7300] text-[#0D0D0C] border-[#FF7300] font-bold'
+                                  : 'bg-[#141413] text-[#B5B5AE] border-[#2D2D2A] hover:border-[#555550]'
+                              }`}
+                            >
+                              {amt === 0 ? 'PKR 0' : `${amt / 1000}k`}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-3">
+                        <label
+                          htmlFor="admin-rewards-preview-slider"
+                          className="text-[11px] text-[#A1A19A] shrink-0"
+                        >
+                          Test Subtotal:
+                        </label>
+                        <input
+                          id="admin-rewards-preview-slider"
+                          type="range"
+                          min={0}
+                          max={35000}
+                          step={200}
+                          value={rewardsPreviewSubtotalPkr}
+                          onChange={(e) => setRewardsPreviewSubtotalPkr(Number(e.target.value))}
+                          className="flex-1 accent-[#FF7300] cursor-pointer"
+                        />
+                        <span className="font-mono text-[12px] font-semibold text-[#FFFFFF] w-24 text-right">
+                          {formatPKR(rewardsPreviewSubtotalPkr)}
+                        </span>
+                      </div>
+
+                      <div
+                        data-testid="admin-rewards-live-preview"
+                        className="max-w-md mx-auto rounded-2xl overflow-hidden border border-[#2D2D2A] bg-[#F7F7F5] shadow-lg"
+                      >
+                        <CartRewardsProgress
+                          subtotalPkr={rewardsPreviewSubtotalPkr}
+                          settings={settingsForm}
+                          previewMode
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Configurable Milestones List */}
+                  <div className="bg-[#141413] rounded-2xl border border-[#262624] p-6 space-y-5">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div>
+                        <h3 className="font-display text-base font-bold text-[#FFFFFF]">
+                          Reward Milestones ({resolvedRewardMilestones.length})
+                        </h3>
+                        <p className="text-[12px] text-[#8E8E87] mt-0.5">
+                          Milestones sort automatically from lowest to highest target subtotal. Add as many tiers as needed.
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={handleLoadStarterRewards}
+                          className="px-3.5 py-2 text-[11px] font-semibold rounded-full bg-[#1C1C1A] border border-[#2D2D2A] text-[#D4D4CE] hover:border-[#FF7300] hover:text-[#FFFFFF] transition-colors"
+                        >
+                          Load 3-Tier Starter (12k / 15k / 20k)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleAddRewardMilestone}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 text-[12px] font-bold rounded-full bg-[#FF7300] text-[#0D0D0C] hover:bg-[#FF851F] transition-colors"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Add Milestone</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {resolvedRewardMilestones.length === 0 ? (
+                      <div className="p-6 rounded-xl bg-[#1A1A18] border border-dashed border-[#333330] text-center space-y-2">
+                        <p className="text-[13px] text-[#D4D4CE]">
+                          No reward milestones configured yet.
+                        </p>
+                        <p className="text-[11px] text-[#8E8E87]">
+                          Click “Add Milestone” or “Load 3-Tier Starter” above to configure Free Shipping and automatic order discounts.
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="space-y-4">
+                        {resolvedRewardMilestones.map((milestone, idx) => {
+                          const shortLabel = formatRewardShortLabel(milestone);
+                          return (
+                            <div
+                              key={milestone.id}
+                              data-testid={`admin-milestone-card-${milestone.id}`}
+                              className={`p-4 rounded-xl border transition-colors space-y-4 ${
+                                milestone.enabled
+                                  ? 'bg-[#191917] border-[#2F2F2B]'
+                                  : 'bg-[#141412] border-[#242422] opacity-75'
+                              }`}
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#262624]">
+                                <div className="flex items-center gap-2.5">
+                                  <span className="font-mono text-[10px] font-bold uppercase tracking-[0.12em] px-2.5 py-1 rounded-full bg-[#242422] text-[#D4D4CE]">
+                                    Tier {idx + 1}
+                                  </span>
+                                  <span className="text-[13px] font-bold text-[#FFFFFF]">
+                                    {shortLabel}
+                                  </span>
+                                  <span className="font-mono text-[11px] text-[#FF9D4D]">
+                                    at {formatPKR(milestone.targetSubtotalPkr)}
+                                  </span>
+                                </div>
+
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    aria-label={`Move tier ${idx + 1} up`}
+                                    disabled={idx === 0}
+                                    onClick={() => handleMoveRewardMilestone(milestone.id, -1)}
+                                    className="p-1.5 rounded-lg bg-[#1C1C1A] border border-[#2D2D2A] text-[#B5B5AE] hover:text-[#FFFFFF] disabled:opacity-35 transition-colors"
+                                  >
+                                    <ArrowUp className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    aria-label={`Move tier ${idx + 1} down`}
+                                    disabled={idx === resolvedRewardMilestones.length - 1}
+                                    onClick={() => handleMoveRewardMilestone(milestone.id, 1)}
+                                    className="p-1.5 rounded-lg bg-[#1C1C1A] border border-[#2D2D2A] text-[#B5B5AE] hover:text-[#FFFFFF] disabled:opacity-35 transition-colors"
+                                  >
+                                    <ArrowDown className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    aria-pressed={milestone.enabled}
+                                    onClick={() =>
+                                      updateRewardMilestone(milestone.id, {
+                                        enabled: !milestone.enabled,
+                                      })
+                                    }
+                                    className={`px-3 py-1 text-[11px] font-semibold rounded-full border transition-colors ${
+                                      milestone.enabled
+                                        ? 'bg-[#0E3323] text-[#6EE7B7] border-[#065F46]'
+                                        : 'bg-[#1C1C1A] text-[#8E8E87] border-[#2D2D2A]'
+                                    }`}
+                                  >
+                                    {milestone.enabled ? 'Enabled' : 'Disabled'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    aria-label={`Delete tier ${idx + 1}`}
+                                    onClick={() => handleDeleteRewardMilestone(milestone.id)}
+                                    className="p-1.5 rounded-lg bg-[#1C1C1A] border border-[#2D2D2A] text-[#A1A19A] hover:text-[#FCA5A5] hover:border-[#7F1D1D] transition-colors"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+
+                              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                                <div>
+                                  <label
+                                    htmlFor={`rw-target-${milestone.id}`}
+                                    className="block text-[11px] font-medium text-[#D4D4CE] mb-1"
+                                  >
+                                    Target Subtotal (PKR)
+                                  </label>
+                                  <input
+                                    id={`rw-target-${milestone.id}`}
+                                    type="number"
+                                    min={1}
+                                    value={milestone.targetSubtotalPkr}
+                                    onChange={(e) =>
+                                      updateRewardMilestone(milestone.id, {
+                                        targetSubtotalPkr: Math.max(
+                                          1,
+                                          Math.round(Number(e.target.value) || 1)
+                                        ),
+                                      })
+                                    }
+                                    className="w-full px-3 py-2 text-[12px] font-mono bg-[#141413] border border-[#2D2D2A] rounded-lg text-[#FFFFFF] focus:outline-none focus:border-[#FF7300]"
+                                  />
+                                </div>
+
+                                <div>
+                                  <label
+                                    htmlFor={`rw-type-${milestone.id}`}
+                                    className="block text-[11px] font-medium text-[#D4D4CE] mb-1"
+                                  >
+                                    Reward Type
+                                  </label>
+                                  <select
+                                    id={`rw-type-${milestone.id}`}
+                                    value={milestone.rewardType}
+                                    onChange={(e) => {
+                                      const nextType = e.target.value as CartRewardType;
+                                      if (nextType === 'free_shipping') {
+                                        updateRewardMilestone(milestone.id, {
+                                          rewardType: 'free_shipping',
+                                          title: 'FREE SHIPPING',
+                                          message:
+                                            'Free Nationwide Delivery unlocked across Pakistan.',
+                                        });
+                                      } else if (nextType === 'percentage_discount') {
+                                        const pct = milestone.discountPct || 10;
+                                        updateRewardMilestone(milestone.id, {
+                                          rewardType: 'percentage_discount',
+                                          discountPct: pct,
+                                          title: `${pct}% OFF`,
+                                          message:
+                                            'Congratulations! You unlocked {pct}% OFF automatically.',
+                                        });
+                                      } else {
+                                        const amt =
+                                          milestone.discountAmountPkr !== undefined
+                                            ? Math.max(0, milestone.discountAmountPkr)
+                                            : 1500;
+                                        updateRewardMilestone(milestone.id, {
+                                          rewardType: 'fixed_discount',
+                                          discountAmountPkr: amt,
+                                          title: `${formatPKR(amt)} OFF`,
+                                          message:
+                                            'Congratulations! {amount} OFF unlocked automatically.',
+                                        });
+                                      }
+                                    }}
+                                    className="w-full px-3 py-2 text-[12px] bg-[#141413] border border-[#2D2D2A] rounded-lg text-[#FFFFFF] focus:outline-none focus:border-[#FF7300]"
+                                  >
+                                    <option value="free_shipping">Free Shipping</option>
+                                    <option value="percentage_discount">Percentage Discount (%)</option>
+                                    <option value="fixed_discount">Fixed Amount Discount (PKR)</option>
+                                  </select>
+                                </div>
+
+                                {milestone.rewardType === 'percentage_discount' && (
+                                  <>
+                                    <div>
+                                      <label
+                                        htmlFor={`rw-pct-${milestone.id}`}
+                                        className="block text-[11px] font-medium text-[#D4D4CE] mb-1"
+                                      >
+                                        Discount (%)
+                                      </label>
+                                      <input
+                                        id={`rw-pct-${milestone.id}`}
+                                        type="number"
+                                        min={1}
+                                        max={80}
+                                        value={milestone.discountPct ?? 10}
+                                        onChange={(e) => {
+                                          const pct = Math.max(
+                                            1,
+                                            Math.min(80, Math.round(Number(e.target.value) || 1))
+                                          );
+                                          const autoOldTitle = `${milestone.discountPct ?? 10}% OFF`;
+                                          updateRewardMilestone(milestone.id, {
+                                            discountPct: pct,
+                                            ...(milestone.title === autoOldTitle || !milestone.title
+                                              ? { title: `${pct}% OFF` }
+                                              : {}),
+                                          });
+                                        }}
+                                        className="w-full px-3 py-2 text-[12px] font-mono bg-[#141413] border border-[#2D2D2A] rounded-lg text-[#FFFFFF] focus:outline-none focus:border-[#FF7300]"
+                                      />
+                                    </div>
+                                    <div>
+                                      <label
+                                        htmlFor={`rw-cap-${milestone.id}`}
+                                        className="block text-[11px] font-medium text-[#D4D4CE] mb-1"
+                                      >
+                                        Max Cap (PKR, 0 = none)
+                                      </label>
+                                      <input
+                                        id={`rw-cap-${milestone.id}`}
+                                        type="number"
+                                        min={0}
+                                        value={milestone.maxDiscountPkr ?? 0}
+                                        onChange={(e) =>
+                                          updateRewardMilestone(milestone.id, {
+                                            maxDiscountPkr: Math.max(
+                                              0,
+                                              Math.round(Number(e.target.value) || 0)
+                                            ),
+                                          })
+                                        }
+                                        className="w-full px-3 py-2 text-[12px] font-mono bg-[#141413] border border-[#2D2D2A] rounded-lg text-[#FFFFFF] focus:outline-none focus:border-[#FF7300]"
+                                      />
+                                    </div>
+                                  </>
+                                )}
+
+                                {milestone.rewardType === 'fixed_discount' && (
+                                  <div>
+                                    <label
+                                      htmlFor={`rw-fixed-${milestone.id}`}
+                                      className="block text-[11px] font-medium text-[#D4D4CE] mb-1"
+                                    >
+                                      Fixed Discount (PKR)
+                                    </label>
+                                    <input
+                                      id={`rw-fixed-${milestone.id}`}
+                                      type="number"
+                                      min={0}
+                                      value={milestone.discountAmountPkr ?? 0}
+                                      onChange={(e) => {
+                                        const rawVal = e.target.value;
+                                        const parsed =
+                                          rawVal.trim() === '' ? 0 : Math.round(Number(rawVal));
+                                        const amt = Number.isFinite(parsed)
+                                          ? Math.max(0, parsed)
+                                          : 0;
+                                        const prevAmt = milestone.discountAmountPkr ?? 0;
+                                        const autoOldTitle = `${formatPKR(prevAmt)} OFF`;
+                                        const autoDefaultTitle = `${formatPKR(1500)} OFF`;
+                                        updateRewardMilestone(milestone.id, {
+                                          discountAmountPkr: amt,
+                                          ...(milestone.title === autoOldTitle ||
+                                          milestone.title === autoDefaultTitle ||
+                                          !milestone.title
+                                            ? { title: `${formatPKR(amt)} OFF` }
+                                            : {}),
+                                        });
+                                      }}
+                                      className="w-full px-3 py-2 text-[12px] font-mono bg-[#141413] border border-[#2D2D2A] rounded-lg text-[#FFFFFF] focus:outline-none focus:border-[#FF7300]"
+                                    />
+                                  </div>
+                                )}
+
+                                <div>
+                                  <label
+                                    htmlFor={`rw-title-${milestone.id}`}
+                                    className="block text-[11px] font-medium text-[#D4D4CE] mb-1"
+                                  >
+                                    Display Badge Title
+                                  </label>
+                                  <input
+                                    id={`rw-title-${milestone.id}`}
+                                    type="text"
+                                    maxLength={36}
+                                    value={milestone.title ?? ''}
+                                    onChange={(e) =>
+                                      updateRewardMilestone(milestone.id, {
+                                        title: e.target.value,
+                                      })
+                                    }
+                                    placeholder={shortLabel}
+                                    className="w-full px-3 py-2 text-[12px] bg-[#141413] border border-[#2D2D2A] rounded-lg text-[#FFFFFF] focus:outline-none focus:border-[#FF7300]"
+                                  />
+                                </div>
+                              </div>
+
+                              <div>
+                                <label
+                                  htmlFor={`rw-msg-${milestone.id}`}
+                                  className="block text-[11px] font-medium text-[#D4D4CE] mb-1"
+                                >
+                                  Unlocked Celebration Message (supports {'{pct}'}, {'{amount}'}, {'{reward}'})
+                                </label>
+                                <input
+                                  id={`rw-msg-${milestone.id}`}
+                                  type="text"
+                                  maxLength={180}
+                                  value={milestone.message ?? ''}
+                                  onChange={(e) =>
+                                    updateRewardMilestone(milestone.id, {
+                                      message: e.target.value,
+                                    })
+                                  }
+                                  placeholder="Congratulations! You unlocked {reward} automatically."
+                                  className="w-full px-3 py-2 text-[12px] bg-[#141413] border border-[#2D2D2A] rounded-lg text-[#FFFFFF] focus:outline-none focus:border-[#FF7300]"
+                                />
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    <div className="flex justify-end pt-2 border-t border-[#242422]">
+                      <button
+                        type="submit"
+                        disabled={savingSettings}
+                        className="px-6 py-2.5 text-[13px] font-bold rounded-full bg-[#FF7300] text-[#0D0D0C] hover:bg-[#FF851F] disabled:opacity-60 transition-colors"
+                      >
+                        {savingSettings ? 'Saving Settings...' : 'Save Cart Rewards & Promotions'}
+                      </button>
+                    </div>
+                  </div>
+                </form>
+              )}
+
+              {/* Section 6: Payments & Checkout */}
               {settingsSection === 'payments' && (
                 <form
                   onSubmit={handleSaveStoreSettings}
@@ -2228,9 +3480,31 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                 </form>
               )}
 
-              {/* Section 6: Promo, Support, Footer & Subscribers */}
+              {/* Section 7: Promo Codes, Support Contact, Footer & Newsletter */}
               {settingsSection === 'promo' && (
                 <div className="space-y-6">
+                  {/* Single Source of Truth Banner pointing to Cart Rewards & Promotions */}
+                  <div className="bg-[#141413] rounded-2xl border border-[#262624] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <Gift className="w-4 h-4 text-[#FF7300]" />
+                        <h2 className="font-display text-base font-bold text-[#FFFFFF]">
+                          Automatic Cart Threshold Discounts Moved to Cart Rewards
+                        </h2>
+                      </div>
+                      <p className="text-[12px] text-[#8E8E87] mt-0.5">
+                        {resolvedRewardMilestones.filter((m) => m.enabled).length} active reward milestone(s) configured. Manage Free Shipping tiers and automatic percentage/fixed discounts in Cart Rewards &amp; Promotions.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSettingsSection('rewards')}
+                      className="px-4 py-2 text-[12px] font-bold rounded-full bg-[#271B10] text-[#FF9D4D] border border-[#FF7300] hover:bg-[#FF7300] hover:text-[#0D0D0C] transition-colors shrink-0 self-start sm:self-auto"
+                    >
+                      Open Cart Rewards &amp; Promotions
+                    </button>
+                  </div>
+
                   <form
                     onSubmit={handleSaveStoreSettings}
                     className="bg-[#141413] rounded-2xl border border-[#262624] p-6 space-y-5"
@@ -2403,6 +3677,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
 
       <AdminOrderDetailModal
         order={selectedOrderDetail}
+        canEditStatus={adminRole === 'owner' || adminRole === 'manager'}
         onClose={() => setSelectedOrderDetail(null)}
         onUpdateStatus={onUpdateOrderStatus}
       />
@@ -2445,7 +3720,7 @@ const AdminCollectionRow: React.FC<AdminCollectionRowProps> = ({
   const trimmed = name.trim();
   const changed = trimmed !== collection.name || productId !== collection.productId;
   const linkedCount = hoodies.filter(
-    (h) => h.collectionId === collection.id || h.id === productId
+    (h) => (h.featuredInHero === true && h.collectionId === collection.id) || h.id === productId
   ).length;
   const selectedHoodie = hoodies.find((h) => h.id === productId);
 
@@ -2567,11 +3842,14 @@ const AdminCollectionRow: React.FC<AdminCollectionRowProps> = ({
             onChange={(e) => setProductId(e.target.value)}
             className="px-3 py-1.5 text-[13px] bg-[#1C1C1A] border border-[#2D2D2A] rounded-lg text-[#FFFFFF] focus:outline-none focus:border-[#FF7300]"
           >
-            {hoodies.map((h) => (
-              <option key={h.id} value={h.id}>
-                {h.name} ({h.gsm} GSM)
-              </option>
-            ))}
+            {hoodies.map((h) => {
+              const weightLabel = formatProductWeight(h);
+              return (
+                <option key={h.id} value={h.id}>
+                  {h.name}{weightLabel ? ` (${weightLabel})` : ''}
+                </option>
+              );
+            })}
           </select>
         </div>
 
@@ -2719,8 +3997,13 @@ const AdminProductCard: React.FC<AdminProductCardProps> = ({
               The {product.name}
             </h3>
             <p className="text-[12px] text-[#8E8E87]">
-              {product.category} · {product.gsm} GSM · {product.variants.length} color
-              {product.variants.length === 1 ? '' : 's'}
+              {[
+                product.category,
+                formatProductWeight(product),
+                `${product.variants.length} color${product.variants.length === 1 ? '' : 's'}`,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
             </p>
             {defaultVariant && hasVariantSizeInventory(defaultVariant) && (
               <p className="text-[10px] font-mono text-[#A1A19A] mt-1 truncate">

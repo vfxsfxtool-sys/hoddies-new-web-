@@ -1,14 +1,15 @@
 import React, { useEffect } from 'react';
-import { ArrowRight, ShoppingBag, Tag, Trash2, X } from 'lucide-react';
+import { ArrowRight, ShoppingBag, Trash2, X } from 'lucide-react';
 import { DEFAULT_STORE_SETTINGS } from '../lib/catalog';
 import {
   calculateCartTotals,
   formatPKR,
-  formatThresholdUnlockedMessage,
   getThresholdDiscountOptions,
   getVariantSizeStock,
+  splitPKR,
 } from '../lib/commerce';
 import { CartItem, HoodieProduct, StoreSettings } from '../lib/types';
+import { CartRewardsProgress } from './CartRewardsProgress';
 import { SafeImage } from './SafeImage';
 
 interface CartDrawerProps {
@@ -82,66 +83,8 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
           </button>
         </div>
 
-        {/* Free Shipping Progress */}
-        <div className="px-6 py-3.5 bg-[#EFEFEA] border-b border-[#E5E5DF] space-y-3">
-          <div>
-            <p className="text-[12px] text-[#3D3D38] mb-1.5">
-              {totals.freeShippingRemainingPkr === 0 && totals.itemCount > 0 ? (
-                <span>You qualify for <strong>Free Nationwide Delivery</strong> across Pakistan.</span>
-              ) : (
-                <span>
-                  Add{' '}
-                  <strong className="font-mono tabular-nums">
-                    {formatPKR(totals.freeShippingRemainingPkr)}
-                  </strong>{' '}
-                  more for free shipping (orders over {formatPKR(settings.freeShippingThresholdPkr)}).
-                </span>
-              )}
-            </p>
-            <div className="w-full h-1.5 bg-[#DCDCD5] rounded-full overflow-hidden">
-              <div
-                className="h-full bg-[#111111] transition-all duration-300"
-                style={{ width: `${totals.freeShippingProgressPct}%` }}
-              />
-            </div>
-          </div>
-
-          {totals.thresholdDiscountEnabled && (
-            <div
-              data-testid="cart-threshold-discount-progress"
-              className="pt-2.5 border-t border-[#DCDCD5]"
-            >
-              <p className="text-[12px] text-[#3D3D38] mb-1.5 flex items-center gap-1.5">
-                <Tag className="w-3.5 h-3.5 text-[#E84A27] shrink-0" />
-                {totals.thresholdDiscountApplied ? (
-                  <span className="font-medium text-[#2B6E44]">
-                    {formatThresholdUnlockedMessage(settings, totals.thresholdDiscountPct)}
-                  </span>
-                ) : (
-                  <span>
-                    Spend{' '}
-                    <strong className="font-mono tabular-nums text-[#111111]">
-                      {formatPKR(totals.thresholdDiscountRemainingPkr)}
-                    </strong>{' '}
-                    more to unlock{' '}
-                    <strong className="font-mono text-[#E84A27]">
-                      {totals.thresholdDiscountPct}% OFF
-                    </strong>
-                    .
-                  </span>
-                )}
-              </p>
-              <div className="w-full h-1.5 bg-[#DCDCD5] rounded-full overflow-hidden">
-                <div
-                  className={`h-full transition-all duration-300 ${
-                    totals.thresholdDiscountApplied ? 'bg-[#2B6E44]' : 'bg-[#E84A27]'
-                  }`}
-                  style={{ width: `${totals.thresholdDiscountProgressPct}%` }}
-                />
-              </div>
-            </div>
-          )}
-        </div>
+        {/* Animated Multi-Tier Cart Rewards Progress */}
+        <CartRewardsProgress subtotalPkr={totals.subtotalPkr} settings={settings} />
 
         {/* Bag Items */}
         <div className="flex-1 overflow-y-auto px-6 py-5 space-y-4">
@@ -210,8 +153,8 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                     </button>
                   </div>
 
-                  <div className="flex items-center justify-between mt-3">
-                    <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mt-3">
+                    <div className="flex items-center gap-2 shrink-0">
                       <div className="inline-flex items-center border border-[#DCDCD5] rounded-full bg-[#F7F7F5]">
                         <button
                           type="button"
@@ -235,20 +178,30 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                         </button>
                       </div>
                       {atCap && (
-                        <span className="text-[10px] font-mono text-[#9E2B12]">
+                        <span className="text-[10px] font-mono text-[#9E2B12] whitespace-nowrap">
                           Max {maxSizeStock}
                         </span>
                       )}
                     </div>
-                    <div className="text-right font-mono tabular-nums">
-                      {item.compareAtPkr && item.compareAtPkr > item.pricePkr && (
-                        <span className="text-[11px] text-[#8E8E87] line-through mr-1.5">
-                          {formatPKR(item.compareAtPkr * item.quantity)}
-                        </span>
-                      )}
-                      <span className="text-[13px] font-semibold text-[#111111]">
-                        {formatPKR(item.pricePkr * item.quantity)}
-                      </span>
+                    <div className="flex flex-col items-end gap-0.5 text-right font-mono tabular-nums shrink-0 ml-auto">
+                      {item.compareAtPkr && item.compareAtPkr > item.pricePkr && (() => {
+                        const cmp = splitPKR(item.compareAtPkr * item.quantity);
+                        return (
+                          <span className="inline-flex items-baseline gap-1 whitespace-nowrap text-[11px] text-[#8E8E87] line-through">
+                            <span>{cmp.currency}</span>
+                            <span>{cmp.amount}</span>
+                          </span>
+                        );
+                      })()}
+                      {(() => {
+                        const cur = splitPKR(item.pricePkr * item.quantity);
+                        return (
+                          <span className="inline-flex items-baseline gap-1 whitespace-nowrap text-[13px] font-semibold text-[#111111]">
+                            <span>{cur.currency}</span>
+                            <span>{cur.amount}</span>
+                          </span>
+                        );
+                      })()}
                     </div>
                   </div>
                 </div>
@@ -262,25 +215,35 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
         {items.length > 0 && (
           <div className="px-6 py-5 bg-[#FFFFFF] border-t border-[#E5E5DF] space-y-4">
             <div className="space-y-1.5 text-[13px]">
-              <div className="flex justify-between text-[#52524E]">
+              <div className="flex justify-between gap-3 text-[#52524E]">
                 <span>Subtotal</span>
-                <span className="font-mono tabular-nums">{formatPKR(totals.subtotalPkr)}</span>
+                <span className="font-mono tabular-nums whitespace-nowrap shrink-0">
+                  {formatPKR(totals.subtotalPkr)}
+                </span>
               </div>
               {totals.discountPkr > 0 && (
-                <div className="flex justify-between text-[#2B6E44] font-medium">
-                  <span>Automatic Discount ({totals.discountPct}% OFF)</span>
-                  <span className="font-mono tabular-nums">−{formatPKR(totals.discountPkr)}</span>
+                <div className="flex justify-between gap-3 text-[#2B6E44] font-medium">
+                  <span className="min-w-0">
+                    {totals.discountType === 'fixed'
+                      ? `Automatic Reward (${totals.discountTitle || 'Discount'})`
+                      : `Automatic Discount (${totals.discountPct}% OFF)`}
+                  </span>
+                  <span className="font-mono tabular-nums whitespace-nowrap shrink-0">
+                    −{formatPKR(totals.discountPkr)}
+                  </span>
                 </div>
               )}
-              <div className="flex justify-between text-[#52524E]">
+              <div className="flex justify-between gap-3 text-[#52524E]">
                 <span>Nationwide Delivery</span>
-                <span className="font-mono tabular-nums">
+                <span className="font-mono tabular-nums whitespace-nowrap shrink-0">
                   {totals.shippingPkr === 0 ? 'FREE' : formatPKR(totals.shippingPkr)}
                 </span>
               </div>
-              <div className="flex justify-between text-[15px] font-semibold text-[#111111] pt-2 border-t border-[#E5E5DF]">
+              <div className="flex justify-between gap-3 text-[15px] font-semibold text-[#111111] pt-2 border-t border-[#E5E5DF]">
                 <span>Total</span>
-                <span className="font-mono tabular-nums">{formatPKR(totals.totalPkr)}</span>
+                <span className="font-mono tabular-nums whitespace-nowrap shrink-0">
+                  {formatPKR(totals.totalPkr)}
+                </span>
               </div>
             </div>
 

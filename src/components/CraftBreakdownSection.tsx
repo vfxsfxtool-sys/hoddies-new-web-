@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { DEFAULT_STORE_SETTINGS } from '../lib/catalog';
 import {
   formatPKR,
+  formatProductWeight,
   getDefaultVariant,
   getEffectiveVariantPricing,
   getVariantImages,
@@ -123,7 +124,7 @@ export const CraftBreakdownSection: React.FC<CraftBreakdownSectionProps> = ({
             <div className="grid grid-cols-3 gap-3 pb-5 border-b border-[#E5E5DF]">
               <div>
                 <p className="font-mono text-[18px] font-semibold text-[#111111] tabular-nums">
-                  {featured.gsm}g
+                  {formatProductWeight(featured) || '—'}
                 </p>
                 <p className="text-[11px] text-[#6E6E68] mt-0.5">fabric weight</p>
               </div>
@@ -180,10 +181,12 @@ export const CraftBreakdownSection: React.FC<CraftBreakdownSectionProps> = ({
               <button
                 type="button"
                 onClick={() => onSelectProduct(featured, activeVariant?.id)}
-                className="w-full flex items-center justify-between px-5 py-3.5 text-[13px] font-semibold bg-[#111111] text-[#F7F7F5] rounded-full hover:bg-[#2A2A27] transition-colors"
+                className="w-full flex items-center justify-between gap-3 px-5 py-3.5 text-[13px] font-semibold bg-[#111111] text-[#F7F7F5] rounded-full hover:bg-[#2A2A27] transition-colors"
               >
-                <span>Shop The {featured.name}</span>
-                <span className="font-mono tabular-nums">{formatPKR(activePricing.pricePkr)}</span>
+                <span className="truncate">Shop The {featured.name}</span>
+                <span className="font-mono tabular-nums whitespace-nowrap shrink-0">
+                  {formatPKR(activePricing.pricePkr)}
+                </span>
               </button>
               <button
                 type="button"

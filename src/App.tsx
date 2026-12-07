@@ -11,8 +11,10 @@ import { CraftBreakdownSection } from './components/CraftBreakdownSection';
 import { CustomerAuthModal } from './components/CustomerAuthModal';
 import { Footer } from './components/Footer';
 import { HeroSection } from './components/HeroSection';
+import { InstagramFeed } from './components/InstagramFeed';
 import { ActivePage, Navbar } from './components/Navbar';
 import { NewArrivalsSection } from './components/NewArrivalsSection';
+import { NewsletterSignupSection } from './components/NewsletterSignupSection';
 import { ProductDetailModal } from './components/ProductDetailModal';
 import { SearchOverlay } from './components/SearchOverlay';
 import { SizeGuideModal } from './components/SizeGuideModal';
@@ -25,6 +27,7 @@ import {
 import {
   calculateCartTotals,
   getEffectiveVariantPricing,
+  getThresholdDiscountOptions,
   getVariantImages,
   getVariantSizeStock,
   getVariantSku,
@@ -34,6 +37,7 @@ import {
   parseStoredCart,
 } from './lib/commerce';
 import {
+  AdminRole,
   CartItem,
   CustomerUser,
   HeroCollection,
@@ -42,25 +46,39 @@ import {
   HoodieSize,
   OrderRecord,
   OrderStatus,
+  ProductReview,
+  ReviewStatus,
   StoreSettings,
   WishlistItem,
 } from './lib/types';
 
 const CART_STORAGE_KEY = 'zorvique_bag_v1';
 
-function isAdminPath(): boolean {
-  if (typeof window === 'undefined') return false;
-  return window.location.pathname.replace(/\/+$/, '') === '/admin';
+type ConsoleRouteMode = 'none' | 'admin' | 'manager';
+
+function getConsoleRouteMode(): ConsoleRouteMode {
+  if (typeof window === 'undefined') return 'none';
+  const normalized = window.location.pathname.replace(/\/+$/, '');
+  if (normalized === '/manager') return 'manager';
+  if (normalized === '/admin') return 'admin';
+  return 'none';
 }
 
 export default function App() {
-  const [isAdminRoute, setIsAdminRoute] = useState<boolean>(isAdminPath);
+  const [consoleRouteMode, setConsoleRouteMode] = useState<ConsoleRouteMode>(getConsoleRouteMode);
+  const isConsoleRoute = consoleRouteMode !== 'none';
   const [adminToken, setAdminToken] = useState<string | null>(null);
+  const [adminRole, setAdminRole] = useState<AdminRole>('owner');
+  const [adminUserEmail, setAdminUserEmail] = useState<string>('');
+  const [adminMemberName, setAdminMemberName] = useState<string>('');
+  const [adminSessionNotice, setAdminSessionNotice] = useState<string | null>(null);
 
   const [hoodies, setHoodies] = useState<HoodieProduct[]>(INITIAL_HOODIES);
   const [collections, setCollections] = useState<HeroCollection[]>(INITIAL_COLLECTIONS);
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [subscribers, setSubscribers] = useState<string[]>([]);
+  const [reviews, setReviews] = useState<ProductReview[]>([]);
+  const [adminReviews, setAdminReviews] = useState<ProductReview[]>([]);
   const [storeSettings, setStoreSettings] = useState<StoreSettings>(() =>
     normalizeStoreSettings(undefined, DEFAULT_STORE_SETTINGS)
   );
@@ -103,77 +121,183 @@ export default function App() {
 
   useEffect(() => {
     const onPopState = () => {
-      setIsAdminRoute(isAdminPath());
+      setConsoleRouteMode(getConsoleRouteMode());
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  const refreshFromServer = useCallback(async (signal?: AbortSignal) => {
-    try {
-      const results = await Promise.allSettled([
-        fetch('/api/products', { signal }),
-        fetch('/api/collections', { signal }),
-        fetch('/api/settings', { signal }),
-      ]);
-      if (signal?.aborted) return;
+  const clearAdminSession = useCallback((notice?: string) => {
+    setAdminToken(null);
+    setAdminRole('owner');
+    setAdminUserEmail('');
+    setAdminMemberName('');
+    setAdminSessionNotice(notice || null);
+  }, []);
 
-      const [prodResult, colResult, setResult] = results;
+  const handleAdminSignOut = useCallback(
+    (reason?: string) => {
+      const currentToken = adminToken;
+      if (currentToken && !reason) {
+        void fetch('/api/admin/auth/logout', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${currentToken}` },
+        }).catch(() => null);
+      }
+      clearAdminSession(reason);
+    },
+    [adminToken, clearAdminSession]
+  );
 
-      if (prodResult.status === 'fulfilled' && prodResult.value.ok) {
-        const prodJson = await prodResult.value.json();
-        if (!signal?.aborted) {
-          setHoodies(normalizeProducts(prodJson.products, INITIAL_HOODIES));
-        }
-      }
-      if (colResult.status === 'fulfilled' && colResult.value.ok) {
-        const colJson = await colResult.value.json();
-        if (!signal?.aborted) {
-          setCollections(normalizeCollections(colJson.collections, INITIAL_COLLECTIONS));
-        }
-      }
-      if (setResult.status === 'fulfilled' && setResult.value.ok) {
-        const setJson = await setResult.value.json();
-        if (!signal?.aborted && setJson.settings) {
-          setStoreSettings(
-            normalizeStoreSettings(setJson.settings, DEFAULT_STORE_SETTINGS)
-          );
-        }
-      }
-      if (adminToken && !signal?.aborted) {
-        const [ordRes, subRes] = await Promise.allSettled([
-          fetch('/api/orders', {
-            headers: { Authorization: `Bearer ${adminToken}` },
-            signal,
-          }),
-          fetch('/api/admin/subscribers', {
-            headers: { Authorization: `Bearer ${adminToken}` },
-            signal,
-          }),
+  const refreshFromServer = useCallback(
+    async (signal?: AbortSignal) => {
+      try {
+        const results = await Promise.allSettled([
+          fetch('/api/products', { signal }),
+          fetch('/api/collections', { signal }),
+          fetch('/api/settings', { signal }),
+          fetch('/api/reviews', { signal }),
         ]);
-        if (ordRes.status === 'fulfilled' && ordRes.value.ok && !signal?.aborted) {
-          const ordJson = await ordRes.value.json();
-          if (Array.isArray(ordJson.orders)) {
-            setOrders(ordJson.orders);
+        if (signal?.aborted) return;
+
+        const [prodResult, colResult, setResult, revResult] = results;
+
+        if (prodResult.status === 'fulfilled' && prodResult.value.ok) {
+          const prodJson = await prodResult.value.json();
+          if (!signal?.aborted) {
+            setHoodies(normalizeProducts(prodJson.products, INITIAL_HOODIES));
           }
         }
-        if (subRes.status === 'fulfilled' && subRes.value.ok && !signal?.aborted) {
-          const subJson = await subRes.value.json();
-          if (Array.isArray(subJson.subscribers)) {
-            setSubscribers(subJson.subscribers);
+        if (colResult.status === 'fulfilled' && colResult.value.ok) {
+          const colJson = await colResult.value.json();
+          if (!signal?.aborted) {
+            setCollections(normalizeCollections(colJson.collections, INITIAL_COLLECTIONS));
           }
         }
+        if (setResult.status === 'fulfilled' && setResult.value.ok) {
+          const setJson = await setResult.value.json();
+          if (!signal?.aborted && setJson.settings) {
+            setStoreSettings(
+              normalizeStoreSettings(setJson.settings, DEFAULT_STORE_SETTINGS)
+            );
+          }
+        }
+        if (revResult.status === 'fulfilled' && revResult.value.ok) {
+          const revJson = await revResult.value.json();
+          if (!signal?.aborted && Array.isArray(revJson.reviews)) {
+            setReviews(revJson.reviews);
+          }
+        }
+        if (adminToken && !signal?.aborted) {
+          const ordPromise = fetch('/api/orders', {
+            headers: { Authorization: `Bearer ${adminToken}` },
+            signal,
+          });
+          const ownerExtras =
+            adminRole === 'owner'
+              ? Promise.allSettled([
+                  fetch('/api/admin/subscribers', {
+                    headers: { Authorization: `Bearer ${adminToken}` },
+                    signal,
+                  }),
+                  fetch('/api/admin/reviews', {
+                    headers: { Authorization: `Bearer ${adminToken}` },
+                    signal,
+                  }),
+                ])
+              : Promise.resolve(null);
+
+          const [ordRes, extras] = await Promise.all([ordPromise, ownerExtras]);
+          if (ordRes.status === 401 && !signal?.aborted) {
+            clearAdminSession(
+              'Your session was revoked or expired. Please sign in again.'
+            );
+            return;
+          }
+          if (ordRes.ok && !signal?.aborted) {
+            const ordJson = await ordRes.json();
+            if (Array.isArray(ordJson.orders)) {
+              setOrders(ordJson.orders);
+            }
+          }
+          if (Array.isArray(extras)) {
+            const [subRes, admRevRes] = extras;
+            if (subRes.status === 'fulfilled' && subRes.value.ok && !signal?.aborted) {
+              const subJson = await subRes.value.json();
+              if (Array.isArray(subJson.subscribers)) {
+                setSubscribers(subJson.subscribers);
+              }
+            }
+            if (admRevRes.status === 'fulfilled' && admRevRes.value.ok && !signal?.aborted) {
+              const admRevJson = await admRevRes.value.json();
+              if (Array.isArray(admRevJson.reviews)) {
+                setAdminReviews(admRevJson.reviews);
+              }
+            }
+          }
+        }
+      } catch {
+        // Keep initial state if offline or aborted
       }
-    } catch {
-      // Keep initial state if offline or aborted
-    }
-  }, [adminToken]);
+    },
+    [adminToken, adminRole, clearAdminSession]
+  );
 
   useEffect(() => {
     const controller = new AbortController();
     void refreshFromServer(controller.signal);
     return () => controller.abort();
   }, [refreshFromServer]);
+
+  // Genuine Admin/Manager presence heartbeat + tab-close disconnect + immediate revocation check
+  useEffect(() => {
+    if (!isConsoleRoute || !adminToken) return;
+    let active = true;
+
+    const sendHeartbeat = async () => {
+      try {
+        const res = await fetch('/api/admin/auth/heartbeat', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${adminToken}` },
+        });
+        if (res.status === 401 && active) {
+          clearAdminSession(
+            'Your console session was revoked or access was removed by the Store Owner.'
+          );
+        }
+      } catch {
+        // Ignore transient network hiccups
+      }
+    };
+
+    void sendHeartbeat();
+    const timer = window.setInterval(() => {
+      void sendHeartbeat();
+    }, 10_000);
+
+    const handleDisconnect = () => {
+      try {
+        void fetch('/api/admin/auth/disconnect', {
+          method: 'POST',
+          keepalive: true,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token: adminToken }),
+        });
+      } catch {
+        // Ignore unload failures
+      }
+    };
+
+    window.addEventListener('pagehide', handleDisconnect);
+    window.addEventListener('beforeunload', handleDisconnect);
+
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      window.removeEventListener('pagehide', handleDisconnect);
+      window.removeEventListener('beforeunload', handleDisconnect);
+    };
+  }, [isConsoleRoute, adminToken, clearAdminSession]);
 
   const loadCustomerWishlist = useCallback(async (signal?: AbortSignal) => {
     try {
@@ -203,11 +327,11 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (isAdminRoute) return;
+    if (isConsoleRoute) return;
     const controller = new AbortController();
     void loadCustomerWishlist(controller.signal);
     return () => controller.abort();
-  }, [isAdminRoute, loadCustomerWishlist]);
+  }, [isConsoleRoute, loadCustomerWishlist]);
 
   const wishlistIds = useMemo(
     () => new Set(wishlist.map((item) => item.productId)),
@@ -308,13 +432,19 @@ export default function App() {
   }, []);
 
   const handleBackToStorefrontFromAdmin = () => {
-    if (isAdminPath()) {
+    if (getConsoleRouteMode() !== 'none') {
       window.history.pushState({}, '', '/');
     }
-    setIsAdminRoute(false);
+    setConsoleRouteMode('none');
     setActivePage('home');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
+
+  const handleSubscribed = useCallback((email: string) => {
+    const clean = email.trim().toLowerCase();
+    if (!clean) return;
+    setSubscribers((prev) => (prev.includes(clean) ? prev : [...prev, clean]));
+  }, []);
 
   const handleNavigate = (page: ActivePage, sectionId?: string) => {
     setActivePage(page);
@@ -433,13 +563,6 @@ export default function App() {
     void refreshFromServer();
   };
 
-  const handleOrderCancelled = (updatedProducts?: HoodieProduct[]) => {
-    if (Array.isArray(updatedProducts) && updatedProducts.length > 0) {
-      setHoodies(normalizeProducts(updatedProducts, INITIAL_HOODIES));
-    }
-    void refreshFromServer();
-  };
-
   const getAdminHeaders = (withJson = true): HeadersInit => {
     const headers: Record<string, string> = {};
     if (withJson) headers['Content-Type'] = 'application/json';
@@ -449,8 +572,8 @@ export default function App() {
 
   const handleAdminUnauthorized = (status: number) => {
     if (status === 401) {
-      setAdminToken(null);
-      throw new Error('Admin session expired. Please sign in again.');
+      clearAdminSession('Admin session expired or revoked. Please sign in again.');
+      throw new Error('Admin session expired or revoked. Please sign in again.');
     }
   };
 
@@ -583,23 +706,70 @@ export default function App() {
     }
   };
 
+  const handleModerateReview = async (reviewId: string, status: ReviewStatus) => {
+    const res = await fetch(`/api/admin/reviews/${reviewId}`, {
+      method: 'PATCH',
+      headers: getAdminHeaders(true),
+      body: JSON.stringify({ status }),
+    });
+    handleAdminUnauthorized(res.status);
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Failed to moderate review.');
+    }
+    setAdminReviews((prev) =>
+      prev.map((r) => (r.id === reviewId ? data.review : r))
+    );
+    void refreshFromServer();
+  };
+
+  const handleDeleteReview = async (reviewId: string) => {
+    const res = await fetch(`/api/admin/reviews/${reviewId}`, {
+      method: 'DELETE',
+      headers: getAdminHeaders(false),
+    });
+    handleAdminUnauthorized(res.status);
+    if (res.ok) {
+      setAdminReviews((prev) => prev.filter((r) => r.id !== reviewId));
+      setReviews((prev) => prev.filter((r) => r.id !== reviewId));
+    }
+  };
+
   const cartTotals = calculateCartTotals(
     cart,
     storeSettings.freeShippingThresholdPkr,
-    storeSettings.standardShippingPkr
+    storeSettings.standardShippingPkr,
+    0,
+    getThresholdDiscountOptions(storeSettings)
   );
 
-  if (isAdminRoute) {
+  if (isConsoleRoute) {
     return (
       <div className="min-h-screen flex flex-col bg-[#0B0B0A] text-[#F5F5F2]">
         <AdminPortalView
           adminToken={adminToken}
-          onAuthenticated={(token) => setAdminToken(token)}
-          onSignOut={() => setAdminToken(null)}
+          adminRole={adminRole}
+          adminUserEmail={adminUserEmail}
+          adminMemberName={adminMemberName}
+          portalMode={consoleRouteMode === 'manager' ? 'manager' : 'admin'}
+          sessionNotice={adminSessionNotice}
+          onSwitchPortal={(target) => {
+            window.history.pushState({}, '', target === 'manager' ? '/manager' : '/admin');
+            setConsoleRouteMode(target);
+          }}
+          onAuthenticated={(auth) => {
+            setAdminSessionNotice(null);
+            setAdminToken(auth.token);
+            setAdminRole(auth.role);
+            setAdminUserEmail(auth.email);
+            setAdminMemberName(auth.name);
+          }}
+          onSignOut={handleAdminSignOut}
           hoodies={hoodies}
           collections={collections}
           orders={orders}
           subscribers={subscribers}
+          reviews={adminReviews}
           settings={storeSettings}
           onBackHome={handleBackToStorefrontFromAdmin}
           onSyncStore={() => refreshFromServer()}
@@ -609,6 +779,8 @@ export default function App() {
           onDeleteProduct={handleDeleteProduct}
           onUpdateCollection={handleUpdateCollection}
           onUpdateSettings={handleUpdateSettings}
+          onModerateReview={handleModerateReview}
+          onDeleteReview={handleDeleteReview}
           onUploadMedia={handleUploadMedia}
         />
       </div>
@@ -664,6 +836,13 @@ export default function App() {
                 onExploreAll={() => handleExploreCategory('All')}
               />
             )}
+            {storeSettings.showInstagramFeed !== false && (
+              <InstagramFeed
+                hoodies={hoodies}
+                settings={storeSettings}
+                onSelectProduct={handleOpenProduct}
+              />
+            )}
             {(storeSettings.showBestSellers || storeSettings.showAtelierSection) && (
               <BestSellersAndAtelierSection
                 hoodies={hoodies}
@@ -674,6 +853,10 @@ export default function App() {
                 onSeeAll={() => handleExploreCategory('All')}
               />
             )}
+            <NewsletterSignupSection
+              subscribers={subscribers}
+              onSubscribed={handleSubscribed}
+            />
           </>
         )}
 
@@ -698,7 +881,6 @@ export default function App() {
             onCustomerLogout={handleCustomerLogout}
             onRemoveWishlist={handleRemoveWishlist}
             onSelectProduct={handleOpenProduct}
-            onOrderCancelled={handleOrderCancelled}
             onBackHome={() => handleNavigate('home')}
           />
         )}
@@ -709,15 +891,19 @@ export default function App() {
         onNavigate={handleNavigate}
         onExploreCategory={handleExploreCategory}
         onOpenSizeGuide={() => setSizeGuideOpen(true)}
+        onSubscribed={handleSubscribed}
       />
 
       {/* Interactive Modals & Drawers */}
       <ProductDetailModal
         product={selectedProduct}
+        products={hoodies}
         initialVariantId={selectedVariantId}
         lowStockThreshold={storeSettings.lowStockThreshold}
+        reviews={reviews}
         isWishlisted={selectedProduct ? wishlistIds.has(selectedProduct.id) : false}
         onToggleWishlist={handleToggleWishlist}
+        onSelectProduct={handleOpenProduct}
         onClose={() => setSelectedProduct(null)}
         onAddToBag={handleAddToBag}
         onOpenSizeGuide={() => setSizeGuideOpen(true)}
@@ -766,7 +952,6 @@ export default function App() {
         settings={storeSettings}
         onClose={() => setCheckoutOpen(false)}
         onOrderPlaced={handleOrderPlaced}
-        onOrderCancelled={handleOrderCancelled}
       />
 
       {storeSettings.showWhatsappHelpline && (

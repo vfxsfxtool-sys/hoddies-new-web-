@@ -20,6 +20,7 @@ import {
   generateNextOrderNumber,
   getThresholdDiscountOptions,
   getTotalProductStock,
+  normalizeCartRewardMilestones,
   normalizeProducts,
   normalizeSizeLabel,
   normalizeStoreSettings,
@@ -27,11 +28,31 @@ import {
   phonesMatch,
   restoreOrderStockOnce,
   sanitizeOrderForTracking,
+  sanitizeProductRecommendationsConfig,
   validateAndApplyOrderStock,
   validatePakistanCheckout,
   validateProductReviewInput,
 } from './src/lib/commerce';
+import { computeCustomerGrowthTrends } from './src/lib/reports';
 import {
+  DEFAULT_INSTAGRAM_POSTS,
+  enrichInstagramPostsWithCatalog,
+  ZORVIQUE_INSTAGRAM_HANDLE,
+  ZORVIQUE_INSTAGRAM_URL,
+} from './src/lib/socialFeed';
+import {
+  buildPublicTeamMembers,
+  createActivityLogEntry,
+  isValidManagerInviteEmail,
+  ONLINE_TIMEOUT_MS,
+} from './src/lib/team';
+import {
+  AdminActivityLogEntry,
+  AdminRole,
+  AdminSessionPrincipal,
+  AdminSessionRecord,
+  AdminTeamMember,
+  CartRewardMilestone,
   CustomerAccountRecord,
   CustomerUser,
   HeroCollection,
@@ -52,19 +73,30 @@ import {
   deleteSupabaseProduct,
   deleteSupabaseReview,
   deleteSupabaseWishlistItem,
+  getSupabaseUserByAccessToken,
+  insertSupabaseActivityLog,
   insertSupabaseOrder,
+  inviteSupabaseManagerUser,
   isSupabaseConfigured,
   loadStoreFromSupabase,
+  lookupSupabaseManagerByEmail,
+  revokeSupabaseMemberSessions,
   saveSupabaseAdminAuth,
+  setSupabaseManagerBanState,
+  updateSupabaseManagerPassword,
   updateSupabaseOrder,
   updateSupabaseProductStock,
   uploadMediaToSupabase,
+  upsertSupabaseAdminSession,
   upsertSupabaseCollection,
   upsertSupabaseCustomer,
+  upsertSupabaseDirectManagerUser,
   upsertSupabaseProduct,
   upsertSupabaseReview,
   upsertSupabaseSettings,
+  upsertSupabaseTeamMember,
   upsertSupabaseWishlistItem,
+  verifySupabaseUserPassword,
 } from './supabase-store';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -75,6 +107,8 @@ const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
 const STORE_FILE = path.join(DATA_DIR, 'store.json');
 
 const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'vfxsfxtool@gmail.com').trim().toLowerCase();
+const ENV_MANAGER_EMAIL = (process.env.MANAGER_EMAIL || '').trim().toLowerCase();
+const ENV_MANAGER_PASSCODE = (process.env.MANAGER_PASSCODE || '').trim();
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 
@@ -120,41 +154,175 @@ function verifyEnvPasscode(candidate: string, expected: string): boolean {
   return crypto.timingSafeEqual(candDigest, expDigest);
 }
 
-function createAdminToken(email: string): string {
-  const payload = {
-    email,
-    exp: Date.now() + SESSION_TTL_MS,
-  };
+const INVITE_TTL_MS = 72 * 60 * 60 * 1000;
+
+interface AdminTokenPayload {
+  role: AdminRole;
+  memberId: string;
+  email: string;
+  name: string;
+  sessionId: string;
+  tokenVersion: number;
+  exp: number;
+}
+
+const requestAdminAuth = new WeakMap<
+  Request,
+  { principal: AdminSessionPrincipal; store: StoreData; session: AdminSessionRecord }
+>();
+
+const ownerSseClients = new Set<Response>();
+
+function broadcastOwnerEvent(eventName: string, data: Record<string, unknown>): void {
+  if (ownerSseClients.size === 0) return;
+  const payload = `event: ${eventName}\ndata: ${JSON.stringify({ ...data, at: new Date().toISOString() })}\n\n`;
+  for (const client of ownerSseClients) {
+    try {
+      client.write(payload);
+    } catch {
+      ownerSseClients.delete(client);
+    }
+  }
+}
+
+function hashInviteToken(rawToken: string): string {
+  return crypto.createHash('sha256').update(rawToken).digest('hex');
+}
+
+function createAdminSessionToken(payload: AdminTokenPayload): string {
   const payloadB64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
   const sigHex = crypto
     .createHmac('sha256', SESSION_SECRET)
-    .update(payloadB64)
+    .update(`adm:${payloadB64}`)
     .digest('hex');
   return `${payloadB64}.${sigHex}`;
 }
 
-function verifyAdminToken(authHeader?: string): string | null {
-  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
-  const token = authHeader.slice('Bearer '.length).trim();
+function parseAdminTokenString(token?: string): AdminTokenPayload | null {
+  if (!token) return null;
   const parts = token.split('.');
   if (parts.length !== 2) return null;
   const [payloadB64, sigHex] = parts;
   const expectedSig = crypto
     .createHmac('sha256', SESSION_SECRET)
-    .update(payloadB64)
+    .update(`adm:${payloadB64}`)
     .digest('hex');
   if (!safeEqualHex(sigHex, expectedSig)) return null;
   try {
-    const decoded = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as {
-      email?: string;
-      exp?: number;
+    const decoded = JSON.parse(
+      Buffer.from(payloadB64, 'base64url').toString('utf8')
+    ) as Partial<AdminTokenPayload>;
+    if (
+      !decoded.role ||
+      (decoded.role !== 'owner' && decoded.role !== 'manager') ||
+      !decoded.memberId ||
+      !decoded.email ||
+      !decoded.sessionId ||
+      !decoded.exp ||
+      Date.now() > decoded.exp
+    ) {
+      return null;
+    }
+    return {
+      role: decoded.role,
+      memberId: decoded.memberId,
+      email: decoded.email.toLowerCase(),
+      name: decoded.name || (decoded.role === 'owner' ? 'Store Owner' : 'Store Manager'),
+      sessionId: decoded.sessionId,
+      tokenVersion: Number(decoded.tokenVersion) || 1,
+      exp: decoded.exp,
     };
-    if (!decoded.email || decoded.email !== ADMIN_EMAIL) return null;
-    if (!decoded.exp || Date.now() > decoded.exp) return null;
-    return decoded.email;
   } catch {
     return null;
   }
+}
+
+function extractBearerToken(authHeader?: string): string | null {
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+  const token = authHeader.slice('Bearer '.length).trim();
+  return token || null;
+}
+
+async function authenticateAdminSession(
+  rawToken: string | null
+): Promise<{
+  principal: AdminSessionPrincipal;
+  store: StoreData;
+  session: AdminSessionRecord;
+} | null> {
+  if (!rawToken) return null;
+  const decoded = parseAdminTokenString(rawToken);
+  if (!decoded) return null;
+
+  const store = await loadActiveStore();
+  const sessions = store.adminSessions || [];
+  const session = sessions.find((s) => s.id === decoded.sessionId);
+  if (!session || session.revokedAt) return null;
+  const expMs = Date.parse(session.expiresAt);
+  if (!Number.isFinite(expMs) || expMs <= Date.now()) return null;
+
+  if (decoded.role === 'owner') {
+    if (decoded.email !== ADMIN_EMAIL || session.role !== 'owner') return null;
+    return {
+      principal: {
+        authenticated: true,
+        role: 'owner',
+        memberId: 'owner',
+        email: ADMIN_EMAIL,
+        name: 'Store Owner',
+        sessionId: session.id,
+      },
+      store,
+      session,
+    };
+  }
+
+  // Manager validation: must be active and matching current tokenVersion
+  const member = (store.teamMembers || []).find((m) => m.id === decoded.memberId);
+  if (
+    !member ||
+    member.status !== 'active' ||
+    member.tokenVersion !== decoded.tokenVersion ||
+    session.tokenVersion !== member.tokenVersion ||
+    member.email.toLowerCase() !== decoded.email
+  ) {
+    return null;
+  }
+
+  return {
+    principal: {
+      authenticated: true,
+      role: 'manager',
+      memberId: member.id,
+      email: member.email,
+      name: member.name || 'Store Manager',
+      sessionId: session.id,
+    },
+    store,
+    session,
+  };
+}
+
+async function recordActivityLog(
+  store: StoreData,
+  params: {
+    actorId: string;
+    actorEmail: string;
+    actorRole: AdminRole;
+    action: string;
+    targetType?: AdminActivityLogEntry['targetType'];
+    targetId?: string;
+    summary: string;
+  }
+): Promise<AdminActivityLogEntry> {
+  const entry = createActivityLogEntry({
+    id: `log-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`,
+    ...params,
+  });
+  store.adminActivityLogs = [entry, ...(store.adminActivityLogs || [])].slice(0, 250);
+  saveStore(store);
+  await insertSupabaseActivityLog(entry);
+  return entry;
 }
 
 const CUSTOMER_COOKIE_NAME = 'zrv_customer_session';
@@ -280,13 +448,52 @@ function requireCsrfHeader(req: Request, res: Response): boolean {
   return false;
 }
 
-function requireAdmin(req: Request, res: Response, next: NextFunction): void {
-  const verifiedEmail = verifyAdminToken(req.headers.authorization);
-  if (!verifiedEmail) {
-    res.status(401).json({ error: 'Admin sign-in required.' });
-    return;
+async function requireAdminOrManager(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const auth = await authenticateAdminSession(extractBearerToken(req.headers.authorization));
+    if (!auth) {
+      res.status(401).json({
+        error: 'Session expired or revoked. Please sign in again.',
+        revoked: true,
+      });
+      return;
+    }
+    requestAdminAuth.set(req, auth);
+    next();
+  } catch (err) {
+    next(err);
   }
-  next();
+}
+
+async function requireOwner(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const auth = await authenticateAdminSession(extractBearerToken(req.headers.authorization));
+    if (!auth) {
+      res.status(401).json({
+        error: 'Session expired or revoked. Please sign in again.',
+        revoked: true,
+      });
+      return;
+    }
+    if (auth.principal.role !== 'owner') {
+      res.status(403).json({
+        error: 'Owner permissions required. Managers have access to reports, product inventory, and order fulfillment.',
+      });
+      return;
+    }
+    requestAdminAuth.set(req, auth);
+    next();
+  } catch (err) {
+    next(err);
+  }
 }
 
 function loadStore(): StoreData {
@@ -335,6 +542,11 @@ function loadStore(): StoreData {
           wishlists:
             parsed.wishlists && typeof parsed.wishlists === 'object' ? parsed.wishlists : {},
           reviews: Array.isArray(parsed.reviews) ? parsed.reviews : [],
+          teamMembers: Array.isArray(parsed.teamMembers) ? parsed.teamMembers : [],
+          adminSessions: Array.isArray(parsed.adminSessions) ? parsed.adminSessions : [],
+          adminActivityLogs: Array.isArray(parsed.adminActivityLogs)
+            ? parsed.adminActivityLogs
+            : [],
           ...(parsed.adminAuth ? { adminAuth: parsed.adminAuth } : {}),
         };
         if (needsSave) {
@@ -355,6 +567,9 @@ function loadStore(): StoreData {
     customers: [],
     wishlists: {},
     reviews: [],
+    teamMembers: [],
+    adminSessions: [],
+    adminActivityLogs: [],
   };
   saveStore(initial);
   return initial;
@@ -378,7 +593,18 @@ async function loadActiveStore(): Promise<StoreData> {
 
 async function startServer() {
   const app = express();
-  const PORT = Number(process.env.PORT) || 3000;
+  const portFlagIndex = process.argv.indexOf('--port');
+  const cliPort =
+    portFlagIndex !== -1 ? Number(process.argv[portFlagIndex + 1]) : NaN;
+  const envPort = Number(process.env.PORT);
+  const nginxPort = Number(process.env.NGINX_PORT);
+  const defaultAppPort = Number(process.env.DEFAULT_APP_PORT) || 3000;
+  const PORT =
+    Number.isFinite(cliPort) && cliPort > 0
+      ? cliPort
+      : Number.isFinite(envPort) && envPort > 0 && envPort !== nginxPort
+        ? envPort
+        : defaultAppPort;
 
   if (!fs.existsSync(UPLOADS_DIR)) {
     fs.mkdirSync(UPLOADS_DIR, { recursive: true });
@@ -399,7 +625,7 @@ async function startServer() {
   app.post(
     '/api/admin/upload',
     express.json({ limit: '25mb' }),
-    requireAdmin,
+    requireAdminOrManager,
     async (req, res, next) => {
       try {
         const mimeType = String(req.body?.mimeType || '').trim().toLowerCase();
@@ -423,21 +649,35 @@ async function startServer() {
         }
 
         const fileName = `zrv-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}${ext}`;
+        let finalUrl: string | null = null;
         if (isSupabaseConfigured()) {
-          const publicUrl = await uploadMediaToSupabase(fileName, buffer, mimeType);
-          if (publicUrl) {
-            res.status(201).json({ url: publicUrl });
-            return;
-          }
+          finalUrl = await uploadMediaToSupabase(fileName, buffer, mimeType);
         }
 
-        const targetPath = path.resolve(UPLOADS_DIR, fileName);
-        if (!targetPath.startsWith(UPLOADS_DIR + path.sep)) {
-          res.status(400).json({ error: 'Invalid upload destination.' });
-          return;
+        if (!finalUrl) {
+          const targetPath = path.resolve(UPLOADS_DIR, fileName);
+          if (!targetPath.startsWith(UPLOADS_DIR + path.sep)) {
+            res.status(400).json({ error: 'Invalid upload destination.' });
+            return;
+          }
+          fs.writeFileSync(targetPath, buffer);
+          finalUrl = `/uploads/${fileName}`;
         }
-        fs.writeFileSync(targetPath, buffer);
-        res.status(201).json({ url: `/uploads/${fileName}` });
+
+        const auth = requestAdminAuth.get(req);
+        if (auth && auth.principal.role === 'manager') {
+          await recordActivityLog(auth.store, {
+            actorId: auth.principal.memberId,
+            actorEmail: auth.principal.email,
+            actorRole: 'manager',
+            action: 'uploaded_media',
+            targetType: 'media',
+            summary: `Uploaded product ${mimeType.startsWith('video/') ? 'video' : 'photo'} (${fileName})`,
+          });
+          broadcastOwnerEvent('presence', { memberId: auth.principal.memberId, reason: 'activity' });
+        }
+
+        res.status(201).json({ url: finalUrl });
       } catch (err) {
         next(err);
       }
@@ -476,6 +716,22 @@ async function startServer() {
     }
   });
 
+  app.get('/api/admin/auth/session', async (req, res, next) => {
+    try {
+      const auth = await authenticateAdminSession(extractBearerToken(req.headers.authorization));
+      if (!auth) {
+        res.status(401).json({
+          error: 'Session expired or revoked. Please sign in again.',
+          revoked: true,
+        });
+        return;
+      }
+      res.json(auth.principal);
+    } catch (err) {
+      next(err);
+    }
+  });
+
   app.post('/api/admin/auth/setup', async (req, res, next) => {
     try {
       const envPasscode = (process.env.ADMIN_PASSCODE || '').trim();
@@ -499,11 +755,44 @@ async function startServer() {
 
       const { salt, passwordHash } = hashPasswordScrypt(password);
       store.adminAuth = { email: ADMIN_EMAIL, salt, passwordHash };
-      saveStore(store);
-      await saveSupabaseAdminAuth(store.adminAuth);
 
-      const token = createAdminToken(ADMIN_EMAIL);
-      res.status(201).json({ token, email: ADMIN_EMAIL });
+      const nowIso = new Date().toISOString();
+      const sessionId = `sess-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
+      const sessionRecord: AdminSessionRecord = {
+        id: sessionId,
+        memberId: 'owner',
+        email: ADMIN_EMAIL,
+        role: 'owner',
+        tokenVersion: 1,
+        createdAt: nowIso,
+        lastActiveAt: nowIso,
+        expiresAt: new Date(Date.now() + SESSION_TTL_MS).toISOString(),
+        userAgent: String(req.headers['user-agent'] || '').slice(0, 180),
+      };
+      store.adminSessions = [sessionRecord, ...(store.adminSessions || [])].slice(0, 200);
+      saveStore(store);
+      await Promise.all([
+        saveSupabaseAdminAuth(store.adminAuth),
+        upsertSupabaseAdminSession(sessionRecord),
+      ]);
+
+      const token = createAdminSessionToken({
+        role: 'owner',
+        memberId: 'owner',
+        email: ADMIN_EMAIL,
+        name: 'Store Owner',
+        sessionId,
+        tokenVersion: 1,
+        exp: Date.now() + SESSION_TTL_MS,
+      });
+      res.status(201).json({
+        token,
+        role: 'owner' as AdminRole,
+        memberId: 'owner',
+        email: ADMIN_EMAIL,
+        name: 'Store Owner',
+        sessionId,
+      });
     } catch (err) {
       next(err);
     }
@@ -513,36 +802,1124 @@ async function startServer() {
     try {
       const email = String(req.body?.email || '').trim().toLowerCase();
       const password = String(req.body?.password || '');
+      const portal = req.body?.portal === 'manager' ? 'manager' : 'admin';
 
-      if (!email || !password || email !== ADMIN_EMAIL) {
-        res.status(401).json({ error: 'Invalid admin email or password.' });
+      if (!email || !password) {
+        res.status(401).json({ error: 'Invalid email or password.' });
         return;
       }
 
-      const envPasscode = (process.env.ADMIN_PASSCODE || '').trim();
+      if (portal === 'manager' && email === ADMIN_EMAIL) {
+        res.status(403).json({
+          error: 'Store Owner accounts must sign in at /admin.',
+        });
+        return;
+      }
+
       const store = await loadActiveStore();
+      const nowIso = new Date().toISOString();
+      const userAgent = String(req.headers['user-agent'] || '').slice(0, 180);
 
-      if (envPasscode) {
-        if (!verifyEnvPasscode(password, envPasscode)) {
-          res.status(401).json({ error: 'Invalid admin email or password.' });
-          return;
+      // 1. Primary Store Owner Authentication (/admin only)
+      if (email === ADMIN_EMAIL) {
+        const envPasscode = (process.env.ADMIN_PASSCODE || '').trim();
+        if (envPasscode) {
+          if (!verifyEnvPasscode(password, envPasscode)) {
+            res.status(401).json({ error: 'Invalid admin email or password.' });
+            return;
+          }
+        } else {
+          if (!store.adminAuth) {
+            res.status(400).json({ error: 'Admin passcode not yet claimed. Complete first-time setup.' });
+            return;
+          }
+          const { passwordHash } = hashPasswordScrypt(password, store.adminAuth.salt);
+          if (!safeEqualHex(passwordHash, store.adminAuth.passwordHash)) {
+            res.status(401).json({ error: 'Invalid admin email or password.' });
+            return;
+          }
         }
-        res.json({ token: createAdminToken(ADMIN_EMAIL), email: ADMIN_EMAIL });
+
+        const sessionId = `sess-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
+        const sessionRecord: AdminSessionRecord = {
+          id: sessionId,
+          memberId: 'owner',
+          email: ADMIN_EMAIL,
+          role: 'owner',
+          tokenVersion: 1,
+          createdAt: nowIso,
+          lastActiveAt: nowIso,
+          expiresAt: new Date(Date.now() + SESSION_TTL_MS).toISOString(),
+          ...(userAgent ? { userAgent } : {}),
+        };
+        store.adminSessions = [sessionRecord, ...(store.adminSessions || [])].slice(0, 200);
+        saveStore(store);
+        await upsertSupabaseAdminSession(sessionRecord);
+
+        const token = createAdminSessionToken({
+          role: 'owner',
+          memberId: 'owner',
+          email: ADMIN_EMAIL,
+          name: 'Store Owner',
+          sessionId,
+          tokenVersion: 1,
+          exp: Date.now() + SESSION_TTL_MS,
+        });
+        res.json({
+          token,
+          role: 'owner' as AdminRole,
+          memberId: 'owner',
+          email: ADMIN_EMAIL,
+          name: 'Store Owner',
+          sessionId,
+        });
         return;
       }
 
-      if (!store.adminAuth) {
-        res.status(400).json({ error: 'Admin passcode not yet claimed. Complete first-time setup.' });
+      // 2. Store Manager Authentication (/manager or /admin)
+      const members = store.teamMembers || [];
+      let memberIdx = members.findIndex((m) => m.email.toLowerCase() === email);
+
+      // Optional env-configured manager fallback (only if not explicitly deactivated/removed)
+      if (
+        memberIdx === -1 &&
+        ENV_MANAGER_EMAIL &&
+        ENV_MANAGER_PASSCODE &&
+        email === ENV_MANAGER_EMAIL &&
+        verifyEnvPasscode(password, ENV_MANAGER_PASSCODE)
+      ) {
+        const { salt, passwordHash } = hashPasswordScrypt(password);
+        const seededEnvManager: AdminTeamMember = {
+          id: 'mgr-env-primary',
+          email: ENV_MANAGER_EMAIL,
+          name: 'Store Manager',
+          role: 'manager',
+          status: 'active',
+          salt,
+          passwordHash,
+          invitedBy: ADMIN_EMAIL,
+          invitedAt: nowIso,
+          joinedAt: nowIso,
+          lastActiveAt: nowIso,
+          tokenVersion: 1,
+        };
+        members.unshift(seededEnvManager);
+        store.teamMembers = members;
+        memberIdx = 0;
+      }
+
+      // Supabase Auth sync fallback if team table was empty or reset after container restart
+      if (memberIdx === -1 && isSupabaseConfigured()) {
+        const supaMgr = await lookupSupabaseManagerByEmail(email);
+        if (supaMgr && !supaMgr.banned) {
+          const validSupaPass = await verifySupabaseUserPassword(email, password);
+          if (validSupaPass) {
+            const { salt, passwordHash } = hashPasswordScrypt(password);
+            const syncedMember: AdminTeamMember = {
+              id: `mgr-sb-${supaMgr.id.slice(0, 12)}`,
+              email: supaMgr.email,
+              name: supaMgr.name || 'Store Manager',
+              role: 'manager',
+              status: 'active',
+              supabaseUserId: supaMgr.id,
+              salt,
+              passwordHash,
+              invitedBy: ADMIN_EMAIL,
+              invitedAt: nowIso,
+              joinedAt: nowIso,
+              lastActiveAt: nowIso,
+              tokenVersion: 1,
+            };
+            members.unshift(syncedMember);
+            store.teamMembers = members;
+            memberIdx = 0;
+          }
+        }
+      }
+
+      if (memberIdx === -1) {
+        res.status(401).json({ error: 'Invalid email or password.' });
+        return;
+      }
+      const member = members[memberIdx];
+
+      if (member.status === 'pending') {
+        res.status(403).json({
+          error: 'Manager account is pending activation. Ask the Store Owner to set a direct password or send an activation link.',
+        });
+        return;
+      }
+      if (member.status === 'deactivated') {
+        res.status(403).json({
+          error: 'Your Manager access has been deactivated by the Store Owner.',
+        });
+        return;
+      }
+      if (member.status === 'removed') {
+        res.status(403).json({
+          error: 'Your Manager access has been permanently revoked by the Store Owner.',
+        });
         return;
       }
 
-      const { passwordHash } = hashPasswordScrypt(password, store.adminAuth.salt);
-      if (!safeEqualHex(passwordHash, store.adminAuth.passwordHash)) {
-        res.status(401).json({ error: 'Invalid admin email or password.' });
+      let passwordValid = false;
+      if (member.salt && member.passwordHash) {
+        const { passwordHash } = hashPasswordScrypt(password, member.salt);
+        passwordValid = safeEqualHex(passwordHash, member.passwordHash);
+      }
+      if (
+        !passwordValid &&
+        ENV_MANAGER_EMAIL &&
+        ENV_MANAGER_PASSCODE &&
+        email === ENV_MANAGER_EMAIL
+      ) {
+        passwordValid = verifyEnvPasscode(password, ENV_MANAGER_PASSCODE);
+      }
+      if (!passwordValid && member.supabaseUserId && isSupabaseConfigured()) {
+        passwordValid = await verifySupabaseUserPassword(member.email, password);
+      }
+      if (!passwordValid) {
+        res.status(401).json({ error: 'Invalid email or password.' });
         return;
       }
 
-      res.json({ token: createAdminToken(ADMIN_EMAIL), email: ADMIN_EMAIL });
+      const sessionId = `sess-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
+      const sessionRecord: AdminSessionRecord = {
+        id: sessionId,
+        memberId: member.id,
+        email: member.email.toLowerCase(),
+        role: 'manager',
+        tokenVersion: member.tokenVersion,
+        createdAt: nowIso,
+        lastActiveAt: nowIso,
+        expiresAt: new Date(Date.now() + SESSION_TTL_MS).toISOString(),
+        ...(userAgent ? { userAgent } : {}),
+      };
+      const updatedMember: AdminTeamMember = {
+        ...member,
+        lastActiveAt: nowIso,
+      };
+      members[memberIdx] = updatedMember;
+      store.teamMembers = members;
+      store.adminSessions = [sessionRecord, ...(store.adminSessions || [])].slice(0, 200);
+
+      await recordActivityLog(store, {
+        actorId: updatedMember.id,
+        actorEmail: updatedMember.email,
+        actorRole: 'manager',
+        action: 'signed_in',
+        targetType: 'session',
+        targetId: sessionId,
+        summary: `${updatedMember.name} signed into Manager Console`,
+      });
+      await Promise.all([
+        upsertSupabaseTeamMember(updatedMember),
+        upsertSupabaseAdminSession(sessionRecord),
+      ]);
+      broadcastOwnerEvent('presence', { memberId: updatedMember.id, reason: 'signed_in' });
+
+      const token = createAdminSessionToken({
+        role: 'manager',
+        memberId: updatedMember.id,
+        email: updatedMember.email,
+        name: updatedMember.name || 'Store Manager',
+        sessionId,
+        tokenVersion: updatedMember.tokenVersion,
+        exp: Date.now() + SESSION_TTL_MS,
+      });
+
+      res.json({
+        token,
+        role: 'manager' as AdminRole,
+        memberId: updatedMember.id,
+        email: updatedMember.email,
+        name: updatedMember.name || 'Store Manager',
+        sessionId,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/admin/auth/heartbeat', requireAdminOrManager, async (req, res, next) => {
+    try {
+      const auth = requestAdminAuth.get(req);
+      if (!auth) {
+        res.status(401).json({ error: 'Session expired or revoked.', revoked: true });
+        return;
+      }
+      const { principal, store, session } = auth;
+      const nowIso = new Date().toISOString();
+      const prevMs = Date.parse(session.lastActiveAt || '');
+      const wasDisconnectedOrStale =
+        Boolean(session.disconnectedAt) ||
+        !Number.isFinite(prevMs) ||
+        Date.now() - prevMs > ONLINE_TIMEOUT_MS / 2;
+
+      session.lastActiveAt = nowIso;
+      delete session.disconnectedAt;
+      const sessions = store.adminSessions || [];
+      const sessIdx = sessions.findIndex((s) => s.id === session.id);
+      if (sessIdx !== -1) {
+        sessions[sessIdx] = session;
+      }
+
+      if (principal.role === 'manager') {
+        const members = store.teamMembers || [];
+        const mIdx = members.findIndex((m) => m.id === principal.memberId);
+        if (mIdx !== -1) {
+          members[mIdx] = { ...members[mIdx], lastActiveAt: nowIso };
+          store.teamMembers = members;
+          await upsertSupabaseTeamMember(members[mIdx]);
+        }
+      }
+      saveStore(store);
+      await upsertSupabaseAdminSession(session);
+      if (wasDisconnectedOrStale && principal.role === 'manager') {
+        broadcastOwnerEvent('presence', { memberId: principal.memberId, reason: 'heartbeat' });
+      }
+      res.json({ ok: true, role: principal.role, status: 'active', serverTime: nowIso });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/admin/auth/disconnect', async (req, res, next) => {
+    try {
+      const rawToken =
+        extractBearerToken(req.headers.authorization) ||
+        (typeof req.body?.token === 'string' ? req.body.token.trim() : null);
+      const auth = await authenticateAdminSession(rawToken);
+      if (!auth) {
+        res.json({ ok: true });
+        return;
+      }
+      const nowIso = new Date().toISOString();
+      const { principal, store, session } = auth;
+      session.disconnectedAt = nowIso;
+      session.lastActiveAt = nowIso;
+      const sessions = store.adminSessions || [];
+      const sIdx = sessions.findIndex((s) => s.id === session.id);
+      if (sIdx !== -1) {
+        sessions[sIdx] = session;
+      }
+      if (principal.role === 'manager') {
+        const members = store.teamMembers || [];
+        const mIdx = members.findIndex((m) => m.id === principal.memberId);
+        if (mIdx !== -1) {
+          members[mIdx] = { ...members[mIdx], lastActiveAt: nowIso };
+          await upsertSupabaseTeamMember(members[mIdx]);
+        }
+      }
+      saveStore(store);
+      await upsertSupabaseAdminSession(session);
+      if (principal.role === 'manager') {
+        broadcastOwnerEvent('presence', { memberId: principal.memberId, reason: 'disconnected' });
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/admin/auth/logout', requireAdminOrManager, async (req, res, next) => {
+    try {
+      const auth = requestAdminAuth.get(req);
+      if (!auth) {
+        res.json({ ok: true });
+        return;
+      }
+      const { principal, store, session } = auth;
+      const nowIso = new Date().toISOString();
+      session.revokedAt = nowIso;
+      session.disconnectedAt = nowIso;
+      session.lastActiveAt = nowIso;
+      const sessions = store.adminSessions || [];
+      const sIdx = sessions.findIndex((s) => s.id === session.id);
+      if (sIdx !== -1) {
+        sessions[sIdx] = session;
+      }
+      if (principal.role === 'manager') {
+        const members = store.teamMembers || [];
+        const mIdx = members.findIndex((m) => m.id === principal.memberId);
+        if (mIdx !== -1) {
+          members[mIdx] = { ...members[mIdx], lastActiveAt: nowIso };
+          await upsertSupabaseTeamMember(members[mIdx]);
+        }
+        await recordActivityLog(store, {
+          actorId: principal.memberId,
+          actorEmail: principal.email,
+          actorRole: 'manager',
+          action: 'signed_out',
+          targetType: 'session',
+          targetId: session.id,
+          summary: `${principal.name} signed out`,
+        });
+        broadcastOwnerEvent('presence', { memberId: principal.memberId, reason: 'signed_out' });
+      } else {
+        saveStore(store);
+      }
+      await upsertSupabaseAdminSession(session);
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Manager Invitation Validation & Acceptance
+  app.get('/api/admin/manager/invite/validate', async (req, res, next) => {
+    try {
+      const rawToken = String(req.query.token || '').trim();
+      if (!rawToken) {
+        res.status(400).json({ error: 'Invitation token is required.' });
+        return;
+      }
+      const tokenHash = hashInviteToken(rawToken);
+      const store = await loadActiveStore();
+      const member = (store.teamMembers || []).find(
+        (m) => m.inviteTokenHash && safeEqualHex(m.inviteTokenHash, tokenHash)
+      );
+      if (!member) {
+        res.status(404).json({ error: 'Invitation link is invalid or has already been used.' });
+        return;
+      }
+      if (member.status !== 'pending') {
+        res.status(410).json({
+          error:
+            member.status === 'active'
+              ? 'This invitation has already been accepted. Please sign in.'
+              : 'This invitation has been revoked.',
+        });
+        return;
+      }
+      if (member.inviteExpiresAt && Date.parse(member.inviteExpiresAt) < Date.now()) {
+        res.status(410).json({ error: 'This invitation link has expired. Request a new invite from the Owner.' });
+        return;
+      }
+      res.json({
+        valid: true,
+        email: member.email,
+        name: member.name,
+        expiresAt: member.inviteExpiresAt,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/admin/manager/accept-invite', async (req, res, next) => {
+    try {
+      const result = await withOrderLock(async () => {
+        const rawToken = String(req.body?.token || '').trim();
+        const supabaseAccessToken = String(req.body?.supabaseAccessToken || '').trim();
+        const password = String(req.body?.password || '');
+        const customName = String(req.body?.name || '').trim().slice(0, 60);
+
+        if (password.length < 8) {
+          return {
+            status: 400,
+            body: { error: 'Password must be at least 8 characters long.' },
+          };
+        }
+
+        const store = await loadActiveStore();
+        const members = store.teamMembers || [];
+        let memberIdx = -1;
+
+        if (rawToken) {
+          const tokenHash = hashInviteToken(rawToken);
+          memberIdx = members.findIndex(
+            (m) => m.inviteTokenHash && safeEqualHex(m.inviteTokenHash, tokenHash)
+          );
+        } else if (supabaseAccessToken && isSupabaseConfigured()) {
+          const supaUser = await getSupabaseUserByAccessToken(supabaseAccessToken);
+          if (supaUser) {
+            memberIdx = members.findIndex(
+              (m) => m.email.toLowerCase() === supaUser.email.toLowerCase()
+            );
+            if (memberIdx !== -1 && !members[memberIdx].supabaseUserId) {
+              members[memberIdx] = { ...members[memberIdx], supabaseUserId: supaUser.id };
+            }
+          }
+        }
+
+        if (memberIdx === -1) {
+          return {
+            status: 404,
+            body: { error: 'Invalid or expired Manager invitation link.' },
+          };
+        }
+
+        const member = members[memberIdx];
+        if (member.status === 'removed' || member.status === 'deactivated') {
+          return {
+            status: 403,
+            body: { error: 'This invitation was revoked by the Store Owner.' },
+          };
+        }
+        if (
+          rawToken &&
+          member.inviteExpiresAt &&
+          Date.parse(member.inviteExpiresAt) < Date.now()
+        ) {
+          return {
+            status: 410,
+            body: { error: 'Invitation has expired. Ask the Store Owner to send a fresh invite.' },
+          };
+        }
+
+        const nowIso = new Date().toISOString();
+        const { salt, passwordHash } = hashPasswordScrypt(password);
+        const resolvedName = customName || member.name || 'Store Manager';
+        const nextTokenVersion = Math.max(1, member.tokenVersion || 1);
+
+        if (member.supabaseUserId && isSupabaseConfigured()) {
+          await updateSupabaseManagerPassword(member.supabaseUserId, password);
+        }
+
+        const updatedMember: AdminTeamMember = {
+          ...member,
+          name: resolvedName,
+          status: 'active',
+          salt,
+          passwordHash,
+          inviteTokenHash: undefined,
+          inviteExpiresAt: undefined,
+          joinedAt: member.joinedAt || nowIso,
+          lastActiveAt: nowIso,
+          tokenVersion: nextTokenVersion,
+          revokedAt: undefined,
+          revokedBy: undefined,
+        };
+        members[memberIdx] = updatedMember;
+        store.teamMembers = members;
+
+        const sessionId = `sess-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
+        const sessionRecord: AdminSessionRecord = {
+          id: sessionId,
+          memberId: updatedMember.id,
+          email: updatedMember.email.toLowerCase(),
+          role: 'manager',
+          tokenVersion: nextTokenVersion,
+          createdAt: nowIso,
+          lastActiveAt: nowIso,
+          expiresAt: new Date(Date.now() + SESSION_TTL_MS).toISOString(),
+          userAgent: String(req.headers['user-agent'] || '').slice(0, 180),
+        };
+        store.adminSessions = [sessionRecord, ...(store.adminSessions || [])].slice(0, 200);
+
+        await recordActivityLog(store, {
+          actorId: updatedMember.id,
+          actorEmail: updatedMember.email,
+          actorRole: 'manager',
+          action: 'invite_accepted',
+          targetType: 'team',
+          targetId: updatedMember.id,
+          summary: `${updatedMember.name} accepted Manager invitation and activated account`,
+        });
+        await Promise.all([
+          upsertSupabaseTeamMember(updatedMember),
+          upsertSupabaseAdminSession(sessionRecord),
+        ]);
+        broadcastOwnerEvent('presence', { memberId: updatedMember.id, reason: 'invite_accepted' });
+
+        const token = createAdminSessionToken({
+          role: 'manager',
+          memberId: updatedMember.id,
+          email: updatedMember.email,
+          name: updatedMember.name,
+          sessionId,
+          tokenVersion: nextTokenVersion,
+          exp: Date.now() + SESSION_TTL_MS,
+        });
+
+        return {
+          status: 201,
+          body: {
+            token,
+            role: 'manager' as AdminRole,
+            memberId: updatedMember.id,
+            email: updatedMember.email,
+            name: updatedMember.name,
+            sessionId,
+          },
+        };
+      });
+
+      res.status(result.status).json(result.body);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // =========================================================================
+  // Owner-Only Team Management, Real-Time Presence SSE & Growth Analytics
+  // =========================================================================
+  app.get('/api/admin/team/stream', requireOwner, (req, res) => {
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    res.write(`event: connected\ndata: ${JSON.stringify({ ok: true, at: new Date().toISOString() })}\n\n`);
+    ownerSseClients.add(res);
+
+    const keepAlive = setInterval(() => {
+      try {
+        res.write(': keepalive\n\n');
+      } catch {
+        clearInterval(keepAlive);
+        ownerSseClients.delete(res);
+      }
+    }, 15_000);
+
+    req.on('close', () => {
+      clearInterval(keepAlive);
+      ownerSseClients.delete(res);
+    });
+  });
+
+  app.get('/api/admin/team', requireOwner, async (_req, res, next) => {
+    try {
+      const store = await loadActiveStore();
+      const nowMs = Date.now();
+      const members = buildPublicTeamMembers(
+        store.teamMembers || [],
+        store.adminSessions || [],
+        nowMs,
+        ONLINE_TIMEOUT_MS
+      );
+      res.json({
+        ownerEmail: ADMIN_EMAIL,
+        supabaseConfigured: isSupabaseConfigured(),
+        onlineTimeoutMs: ONLINE_TIMEOUT_MS,
+        members,
+        activityLogs: (store.adminActivityLogs || []).slice(0, 80),
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/admin/team/invite', requireOwner, async (req, res, next) => {
+    try {
+      const auth = requestAdminAuth.get(req);
+      const rawEmail = String(req.body?.email || '');
+      const rawName = String(req.body?.name || '').trim().slice(0, 60) || 'Store Manager';
+      const emailCheck = isValidManagerInviteEmail(rawEmail, ADMIN_EMAIL);
+      if (!emailCheck.ok) {
+        res.status(400).json({ error: emailCheck.error });
+        return;
+      }
+
+      const targetEmail = emailCheck.email;
+      const rawInviteToken = crypto.randomBytes(24).toString('base64url');
+      const inviteTokenHash = hashInviteToken(rawInviteToken);
+      const nowIso = new Date().toISOString();
+      const inviteExpiresAt = new Date(Date.now() + INVITE_TTL_MS).toISOString();
+
+      const originHeader = String(req.headers.origin || '').trim();
+      const hostHeader = String(req.headers.host || '').trim();
+      const proto = isRequestHttps(req) ? 'https' : 'http';
+      const baseUrl = originHeader || (hostHeader ? `${proto}://${hostHeader}` : 'http://localhost:3000');
+      const redirectTo = `${baseUrl.replace(/\/+$/, '')}/admin`;
+
+      let supaResult: { ok: boolean; supabaseUserId?: string; emailSent: boolean; error?: string } = {
+        ok: false,
+        emailSent: false,
+      };
+      if (isSupabaseConfigured()) {
+        supaResult = await inviteSupabaseManagerUser(targetEmail, rawName, redirectTo);
+      }
+
+      const store = await loadActiveStore();
+      const members = store.teamMembers || [];
+      const existingIdx = members.findIndex((m) => m.email.toLowerCase() === targetEmail);
+
+      let savedMember: AdminTeamMember;
+      if (existingIdx !== -1) {
+        const prev = members[existingIdx];
+        const bumpedVersion = (prev.tokenVersion || 1) + 1;
+        // Revoke any prior sessions when issuing a fresh/replacement invitation
+        store.adminSessions = (store.adminSessions || []).map((s) =>
+          s.memberId === prev.id && !s.revokedAt ? { ...s, revokedAt: nowIso, disconnectedAt: nowIso } : s
+        );
+        savedMember = {
+          ...prev,
+          name: rawName,
+          status: 'pending',
+          supabaseUserId: supaResult.supabaseUserId || prev.supabaseUserId,
+          salt: undefined,
+          passwordHash: undefined,
+          inviteTokenHash,
+          inviteExpiresAt,
+          invitedBy: auth?.principal.email || ADMIN_EMAIL,
+          invitedAt: nowIso,
+          tokenVersion: bumpedVersion,
+          revokedAt: undefined,
+          revokedBy: undefined,
+        };
+        members[existingIdx] = savedMember;
+        await revokeSupabaseMemberSessions(prev.id, nowIso);
+      } else {
+        savedMember = {
+          id: `mgr-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`,
+          email: targetEmail,
+          name: rawName,
+          role: 'manager',
+          status: 'pending',
+          ...(supaResult.supabaseUserId ? { supabaseUserId: supaResult.supabaseUserId } : {}),
+          inviteTokenHash,
+          inviteExpiresAt,
+          invitedBy: auth?.principal.email || ADMIN_EMAIL,
+          invitedAt: nowIso,
+          tokenVersion: 1,
+        };
+        members.unshift(savedMember);
+      }
+
+      store.teamMembers = members;
+      await recordActivityLog(store, {
+        actorId: 'owner',
+        actorEmail: auth?.principal.email || ADMIN_EMAIL,
+        actorRole: 'owner',
+        action: 'invite_created',
+        targetType: 'team',
+        targetId: savedMember.id,
+        summary: `Invited ${targetEmail} (${rawName}) as Store Manager`,
+      });
+      await upsertSupabaseTeamMember(savedMember);
+      broadcastOwnerEvent('presence', { memberId: savedMember.id, reason: 'invited' });
+
+      const publicViews = buildPublicTeamMembers(
+        store.teamMembers,
+        store.adminSessions || [],
+        Date.now(),
+        ONLINE_TIMEOUT_MS
+      );
+      const publicMember = publicViews.find((m) => m.id === savedMember.id);
+
+      res.status(201).json({
+        member: publicMember,
+        invitePath: `/admin?invite=${encodeURIComponent(rawInviteToken)}`,
+        deliveryMethod: supaResult.emailSent ? 'supabase_email_and_link' : 'secure_invite_link',
+        supabaseEmailSent: supaResult.emailSent,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Direct Active Manager Creation (zero SMTP invite failures; Manager signs in at /manager)
+  app.post('/api/admin/team/create', requireOwner, async (req, res, next) => {
+    try {
+      const auth = requestAdminAuth.get(req);
+      const rawEmail = String(req.body?.email || '');
+      const rawName = String(req.body?.name || '').trim().slice(0, 60) || 'Store Manager';
+      const password = String(req.body?.password || '');
+
+      const emailCheck = isValidManagerInviteEmail(rawEmail, ADMIN_EMAIL);
+      if (!emailCheck.ok) {
+        res.status(400).json({ error: emailCheck.error });
+        return;
+      }
+      if (password.length < 8) {
+        res.status(400).json({ error: 'Manager password must be at least 8 characters long.' });
+        return;
+      }
+
+      const targetEmail = emailCheck.email;
+      const nowIso = new Date().toISOString();
+      const { salt, passwordHash } = hashPasswordScrypt(password);
+
+      let supaUserId: string | undefined;
+      if (isSupabaseConfigured()) {
+        const supaRes = await upsertSupabaseDirectManagerUser(targetEmail, password, rawName);
+        if (supaRes.supabaseUserId) {
+          supaUserId = supaRes.supabaseUserId;
+        }
+      }
+
+      const store = await loadActiveStore();
+      const members = store.teamMembers || [];
+      const existingIdx = members.findIndex((m) => m.email.toLowerCase() === targetEmail);
+
+      let savedMember: AdminTeamMember;
+      if (existingIdx !== -1) {
+        const prev = members[existingIdx];
+        const bumpedVersion = (prev.tokenVersion || 1) + 1;
+        store.adminSessions = (store.adminSessions || []).map((s) =>
+          s.memberId === prev.id && !s.revokedAt ? { ...s, revokedAt: nowIso, disconnectedAt: nowIso } : s
+        );
+        savedMember = {
+          ...prev,
+          name: rawName,
+          status: 'active',
+          supabaseUserId: supaUserId || prev.supabaseUserId,
+          salt,
+          passwordHash,
+          inviteTokenHash: undefined,
+          inviteExpiresAt: undefined,
+          invitedBy: auth?.principal.email || ADMIN_EMAIL,
+          joinedAt: prev.joinedAt || nowIso,
+          tokenVersion: bumpedVersion,
+          revokedAt: undefined,
+          revokedBy: undefined,
+        };
+        members[existingIdx] = savedMember;
+        await revokeSupabaseMemberSessions(prev.id, nowIso);
+      } else {
+        savedMember = {
+          id: `mgr-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`,
+          email: targetEmail,
+          name: rawName,
+          role: 'manager',
+          status: 'active',
+          ...(supaUserId ? { supabaseUserId: supaUserId } : {}),
+          salt,
+          passwordHash,
+          invitedBy: auth?.principal.email || ADMIN_EMAIL,
+          invitedAt: nowIso,
+          joinedAt: nowIso,
+          tokenVersion: 1,
+        };
+        members.unshift(savedMember);
+      }
+
+      store.teamMembers = members;
+      await recordActivityLog(store, {
+        actorId: 'owner',
+        actorEmail: auth?.principal.email || ADMIN_EMAIL,
+        actorRole: 'owner',
+        action: 'manager_created',
+        targetType: 'team',
+        targetId: savedMember.id,
+        summary: `Configured active Manager account for ${targetEmail} (${rawName})`,
+      });
+      await upsertSupabaseTeamMember(savedMember);
+      broadcastOwnerEvent('presence', { memberId: savedMember.id, reason: 'manager_created' });
+
+      const publicViews = buildPublicTeamMembers(
+        store.teamMembers,
+        store.adminSessions || [],
+        Date.now(),
+        ONLINE_TIMEOUT_MS
+      );
+      const publicMember = publicViews.find((m) => m.id === savedMember.id);
+
+      res.status(201).json({
+        member: publicMember,
+        loginPath: '/manager',
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.patch('/api/admin/team/:id/password', requireOwner, async (req, res, next) => {
+    try {
+      const auth = requestAdminAuth.get(req);
+      const id = String(req.params.id || '').trim();
+      const password = String(req.body?.password || '');
+
+      if (password.length < 8) {
+        res.status(400).json({ error: 'New password must be at least 8 characters long.' });
+        return;
+      }
+
+      const store = await loadActiveStore();
+      const members = store.teamMembers || [];
+      const idx = members.findIndex((m) => m.id === id);
+      if (idx === -1) {
+        res.status(404).json({ error: 'Manager account not found.' });
+        return;
+      }
+
+      const member = members[idx];
+      if (member.email.toLowerCase() === ADMIN_EMAIL) {
+        res.status(403).json({ error: 'The primary Store Owner account cannot be modified here.' });
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      const { salt, passwordHash } = hashPasswordScrypt(password);
+      const updated: AdminTeamMember = {
+        ...member,
+        status: 'active',
+        salt,
+        passwordHash,
+        inviteTokenHash: undefined,
+        inviteExpiresAt: undefined,
+        joinedAt: member.joinedAt || nowIso,
+        tokenVersion: (member.tokenVersion || 1) + 1,
+        revokedAt: undefined,
+        revokedBy: undefined,
+      };
+      members[idx] = updated;
+      store.teamMembers = members;
+      store.adminSessions = (store.adminSessions || []).map((s) =>
+        s.memberId === member.id && !s.revokedAt
+          ? { ...s, revokedAt: nowIso, disconnectedAt: nowIso }
+          : s
+      );
+
+      if (updated.supabaseUserId && isSupabaseConfigured()) {
+        await updateSupabaseManagerPassword(updated.supabaseUserId, password);
+      } else if (isSupabaseConfigured()) {
+        const supaRes = await upsertSupabaseDirectManagerUser(updated.email, password, updated.name);
+        if (supaRes.supabaseUserId) {
+          updated.supabaseUserId = supaRes.supabaseUserId;
+          members[idx] = updated;
+        }
+      }
+
+      await recordActivityLog(store, {
+        actorId: 'owner',
+        actorEmail: auth?.principal.email || ADMIN_EMAIL,
+        actorRole: 'owner',
+        action: 'password_reset',
+        targetType: 'team',
+        targetId: updated.id,
+        summary: `Updated password and activated Manager access for ${updated.email}`,
+      });
+      await Promise.all([
+        upsertSupabaseTeamMember(updated),
+        revokeSupabaseMemberSessions(member.id, nowIso),
+      ]);
+      broadcastOwnerEvent('presence', { memberId: updated.id, reason: 'password_reset' });
+
+      const view = buildPublicTeamMembers(
+        [updated],
+        store.adminSessions || [],
+        Date.now(),
+        ONLINE_TIMEOUT_MS
+      )[0];
+      res.json({ member: view });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.patch('/api/admin/team/:id/status', requireOwner, async (req, res, next) => {
+    try {
+      const auth = requestAdminAuth.get(req);
+      const id = String(req.params.id || '').trim();
+      const targetStatus = String(req.body?.status || '').trim();
+      if (targetStatus !== 'active' && targetStatus !== 'deactivated') {
+        res.status(400).json({ error: 'Status must be "active" or "deactivated".' });
+        return;
+      }
+
+      const store = await loadActiveStore();
+      const members = store.teamMembers || [];
+      const idx = members.findIndex((m) => m.id === id);
+      if (idx === -1) {
+        res.status(404).json({ error: 'Manager account not found.' });
+        return;
+      }
+      const member = members[idx];
+      if (member.email.toLowerCase() === ADMIN_EMAIL) {
+        res.status(403).json({ error: 'The primary Store Owner account cannot be modified.' });
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      if (targetStatus === 'active' && !member.passwordHash && !member.supabaseUserId) {
+        res.status(400).json({
+          error: 'Manager has not accepted their invitation yet. Send or resend the invite link instead.',
+        });
+        return;
+      }
+
+      let updated: AdminTeamMember;
+      if (targetStatus === 'deactivated') {
+        updated = {
+          ...member,
+          status: 'deactivated',
+          tokenVersion: (member.tokenVersion || 1) + 1,
+          revokedAt: nowIso,
+          revokedBy: auth?.principal.email || ADMIN_EMAIL,
+        };
+        store.adminSessions = (store.adminSessions || []).map((s) =>
+          s.memberId === member.id && !s.revokedAt
+            ? { ...s, revokedAt: nowIso, disconnectedAt: nowIso }
+            : s
+        );
+        await revokeSupabaseMemberSessions(member.id, nowIso);
+        if (member.supabaseUserId) {
+          await setSupabaseManagerBanState(member.supabaseUserId, true);
+        }
+      } else {
+        updated = {
+          ...member,
+          status: 'active',
+          revokedAt: undefined,
+          revokedBy: undefined,
+        };
+        if (member.supabaseUserId) {
+          await setSupabaseManagerBanState(member.supabaseUserId, false);
+        }
+      }
+
+      members[idx] = updated;
+      store.teamMembers = members;
+      await recordActivityLog(store, {
+        actorId: 'owner',
+        actorEmail: auth?.principal.email || ADMIN_EMAIL,
+        actorRole: 'owner',
+        action: targetStatus === 'deactivated' ? 'access_deactivated' : 'access_reactivated',
+        targetType: 'team',
+        targetId: updated.id,
+        summary: `${targetStatus === 'deactivated' ? 'Deactivated' : 'Reactivated'} Manager access for ${updated.email}`,
+      });
+      await upsertSupabaseTeamMember(updated);
+      broadcastOwnerEvent('presence', { memberId: updated.id, reason: targetStatus });
+
+      const view = buildPublicTeamMembers(
+        [updated],
+        store.adminSessions || [],
+        Date.now(),
+        ONLINE_TIMEOUT_MS
+      )[0];
+      res.json({ member: view });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/admin/team/:id/revoke', requireOwner, async (req, res, next) => {
+    try {
+      const auth = requestAdminAuth.get(req);
+      const id = String(req.params.id || '').trim();
+      const store = await loadActiveStore();
+      const members = store.teamMembers || [];
+      const idx = members.findIndex((m) => m.id === id);
+      if (idx === -1) {
+        res.status(404).json({ error: 'Manager account not found.' });
+        return;
+      }
+
+      const member = members[idx];
+      const nowIso = new Date().toISOString();
+      const updated: AdminTeamMember = {
+        ...member,
+        tokenVersion: (member.tokenVersion || 1) + 1,
+      };
+      members[idx] = updated;
+      store.teamMembers = members;
+      store.adminSessions = (store.adminSessions || []).map((s) =>
+        s.memberId === member.id && !s.revokedAt
+          ? { ...s, revokedAt: nowIso, disconnectedAt: nowIso }
+          : s
+      );
+
+      await recordActivityLog(store, {
+        actorId: 'owner',
+        actorEmail: auth?.principal.email || ADMIN_EMAIL,
+        actorRole: 'owner',
+        action: 'sessions_revoked',
+        targetType: 'session',
+        targetId: updated.id,
+        summary: `Forced logout and revoked active sessions for ${updated.email}`,
+      });
+      await Promise.all([
+        upsertSupabaseTeamMember(updated),
+        revokeSupabaseMemberSessions(member.id, nowIso),
+      ]);
+      broadcastOwnerEvent('presence', { memberId: updated.id, reason: 'sessions_revoked' });
+
+      const view = buildPublicTeamMembers(
+        [updated],
+        store.adminSessions || [],
+        Date.now(),
+        ONLINE_TIMEOUT_MS
+      )[0];
+      res.json({ member: view });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.delete('/api/admin/team/:id', requireOwner, async (req, res, next) => {
+    try {
+      const auth = requestAdminAuth.get(req);
+      const id = String(req.params.id || '').trim();
+      const store = await loadActiveStore();
+      const members = store.teamMembers || [];
+      const idx = members.findIndex((m) => m.id === id);
+      if (idx === -1) {
+        res.status(404).json({ error: 'Manager account not found.' });
+        return;
+      }
+
+      const member = members[idx];
+      if (member.email.toLowerCase() === ADMIN_EMAIL) {
+        res.status(403).json({ error: 'The primary Store Owner account can never be removed.' });
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      const removedMember: AdminTeamMember = {
+        ...member,
+        status: 'removed',
+        tokenVersion: (member.tokenVersion || 1) + 1,
+        inviteTokenHash: undefined,
+        inviteExpiresAt: undefined,
+        revokedAt: nowIso,
+        revokedBy: auth?.principal.email || ADMIN_EMAIL,
+      };
+      members[idx] = removedMember;
+      store.teamMembers = members;
+      store.adminSessions = (store.adminSessions || []).map((s) =>
+        s.memberId === member.id && !s.revokedAt
+          ? { ...s, revokedAt: nowIso, disconnectedAt: nowIso }
+          : s
+      );
+
+      await recordActivityLog(store, {
+        actorId: 'owner',
+        actorEmail: auth?.principal.email || ADMIN_EMAIL,
+        actorRole: 'owner',
+        action: 'access_removed',
+        targetType: 'team',
+        targetId: removedMember.id,
+        summary: `Removed Manager access and kicked ${removedMember.email} (store data preserved)`,
+      });
+      await Promise.all([
+        upsertSupabaseTeamMember(removedMember),
+        revokeSupabaseMemberSessions(member.id, nowIso),
+        member.supabaseUserId ? setSupabaseManagerBanState(member.supabaseUserId, true) : Promise.resolve(false),
+      ]);
+      broadcastOwnerEvent('presence', { memberId: removedMember.id, reason: 'removed' });
+
+      const view = buildPublicTeamMembers(
+        [removedMember],
+        store.adminSessions || [],
+        Date.now(),
+        ONLINE_TIMEOUT_MS
+      )[0];
+      res.json({ member: view, removedId: removedMember.id });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/admin/analytics/customer-growth', requireOwner, async (req, res, next) => {
+    try {
+      const rawRange = String(req.query.range || '6m').trim();
+      const range = (['30d', '6m', '12m', 'all'].includes(rawRange) ? rawRange : '6m') as
+        | '30d'
+        | '6m'
+        | '12m'
+        | 'all';
+      const store = await loadActiveStore();
+      const analytics = computeCustomerGrowthTrends(
+        store.orders,
+        store.customers || [],
+        range,
+        new Date()
+      );
+      res.json(analytics);
     } catch (err) {
       next(err);
     }
@@ -557,7 +1934,7 @@ async function startServer() {
     }
   });
 
-  app.patch('/api/settings', requireAdmin, async (req, res, next) => {
+  app.patch('/api/settings', requireOwner, async (req, res, next) => {
     try {
       const body = (req.body || {}) as Partial<StoreSettings>;
       const store = await loadActiveStore();
@@ -603,6 +1980,95 @@ async function startServer() {
         ? Math.max(0, Math.min(10000000, Math.round(Number(body.thresholdDiscountMaxPkr))))
         : current.thresholdDiscountMaxPkr ?? 0;
 
+    const nextCartRewardsEnabled =
+      body.cartRewardsEnabled !== undefined
+        ? Boolean(body.cartRewardsEnabled)
+        : current.cartRewardsEnabled ?? true;
+    const nextRotatingMessagesEnabled =
+      body.cartRewardsRotatingMessagesEnabled !== undefined
+        ? Boolean(body.cartRewardsRotatingMessagesEnabled)
+        : current.cartRewardsRotatingMessagesEnabled ?? true;
+
+    let nextMilestones: CartRewardMilestone[];
+    if (Array.isArray(body.cartRewardMilestones)) {
+      nextMilestones = normalizeCartRewardMilestones(body.cartRewardMilestones, {
+        ...current,
+        freeShippingThresholdPkr: cleanThreshold,
+        thresholdDiscountActive:
+          body.thresholdDiscountActive !== undefined
+            ? Boolean(body.thresholdDiscountActive)
+            : current.thresholdDiscountActive,
+        thresholdDiscountMinSubtotalPkr: cleanThresholdDiscMin,
+        thresholdDiscountPct: cleanThresholdDiscPct,
+        thresholdDiscountMaxPkr: cleanThresholdDiscMax,
+      });
+    } else {
+      nextMilestones = normalizeCartRewardMilestones(current.cartRewardMilestones, current);
+      if (body.freeShippingThresholdPkr !== undefined) {
+        const fsIdx = nextMilestones.findIndex((m) => m.rewardType === 'free_shipping');
+        if (fsIdx !== -1 && cleanThreshold > 0) {
+          nextMilestones[fsIdx] = {
+            ...nextMilestones[fsIdx],
+            targetSubtotalPkr: cleanThreshold,
+          };
+        } else if (fsIdx === -1 && cleanThreshold > 0) {
+          nextMilestones.push({
+            id: 'rw-free-shipping',
+            enabled: true,
+            targetSubtotalPkr: cleanThreshold,
+            rewardType: 'free_shipping',
+            title: 'FREE SHIPPING',
+            message: 'Free Nationwide Delivery unlocked across Pakistan.',
+            order: 0,
+          });
+        }
+      }
+      if (
+        body.thresholdDiscountActive !== undefined ||
+        body.thresholdDiscountMinSubtotalPkr !== undefined ||
+        body.thresholdDiscountPct !== undefined ||
+        body.thresholdDiscountMaxPkr !== undefined
+      ) {
+        const pctIdx = nextMilestones.findIndex((m) => m.rewardType === 'percentage_discount');
+        const nextActive =
+          body.thresholdDiscountActive !== undefined
+            ? Boolean(body.thresholdDiscountActive)
+            : current.thresholdDiscountActive;
+        if (pctIdx !== -1) {
+          nextMilestones[pctIdx] = {
+            ...nextMilestones[pctIdx],
+            enabled: nextActive,
+            targetSubtotalPkr: Math.max(1, cleanThresholdDiscMin),
+            discountPct: Math.max(1, cleanThresholdDiscPct),
+            maxDiscountPkr: cleanThresholdDiscMax,
+            title: `${Math.max(1, cleanThresholdDiscPct)}% OFF`,
+          };
+        }
+      }
+      nextMilestones = normalizeCartRewardMilestones(nextMilestones, current);
+    }
+
+    const syncedFreeShipMilestone = nextMilestones.find(
+      (m) => m.enabled && m.rewardType === 'free_shipping'
+    );
+    const resolvedFreeShipThreshold =
+      Array.isArray(body.cartRewardMilestones) &&
+      body.freeShippingThresholdPkr === undefined &&
+      syncedFreeShipMilestone
+        ? syncedFreeShipMilestone.targetSubtotalPkr
+        : Number.isFinite(cleanThreshold)
+          ? cleanThreshold
+          : current.freeShippingThresholdPkr;
+
+    const firstEnabledPctDiscount = nextMilestones.find(
+      (m) => m.enabled && m.rewardType === 'percentage_discount'
+    );
+    const resolvedThresholdActive = Array.isArray(body.cartRewardMilestones)
+      ? Boolean(firstEnabledPctDiscount)
+      : body.thresholdDiscountActive !== undefined
+        ? Boolean(body.thresholdDiscountActive)
+        : current.thresholdDiscountActive;
+
     const updated: StoreSettings = {
       ...current,
       ...(body.brandName !== undefined
@@ -630,6 +2096,9 @@ async function startServer() {
         : {}),
       ...(body.showCraftBreakdown !== undefined
         ? { showCraftBreakdown: Boolean(body.showCraftBreakdown) }
+        : {}),
+      ...(body.showInstagramFeed !== undefined
+        ? { showInstagramFeed: Boolean(body.showInstagramFeed) }
         : {}),
       ...(body.showBestSellers !== undefined ? { showBestSellers: Boolean(body.showBestSellers) } : {}),
       ...(body.showAtelierSection !== undefined
@@ -687,9 +2156,7 @@ async function startServer() {
       ...(body.atelierDetailImage !== undefined
         ? { atelierDetailImage: String(body.atelierDetailImage).trim() || current.atelierDetailImage }
         : {}),
-      freeShippingThresholdPkr: Number.isFinite(cleanThreshold)
-        ? cleanThreshold
-        : current.freeShippingThresholdPkr,
+      freeShippingThresholdPkr: resolvedFreeShipThreshold,
       standardShippingPkr: Number.isFinite(cleanShippingFee)
         ? cleanShippingFee
         : current.standardShippingPkr,
@@ -720,23 +2187,33 @@ async function startServer() {
         : {}),
       promoDiscountPct: Number.isFinite(cleanPromoPct) ? cleanPromoPct : current.promoDiscountPct,
       ...(body.promoActive !== undefined ? { promoActive: Boolean(body.promoActive) } : {}),
-      ...(body.thresholdDiscountActive !== undefined
-        ? { thresholdDiscountActive: Boolean(body.thresholdDiscountActive) }
-        : {}),
-      thresholdDiscountMinSubtotalPkr: Number.isFinite(cleanThresholdDiscMin)
-        ? cleanThresholdDiscMin
-        : current.thresholdDiscountMinSubtotalPkr,
-      thresholdDiscountPct: Number.isFinite(cleanThresholdDiscPct)
-        ? cleanThresholdDiscPct
-        : current.thresholdDiscountPct,
-      thresholdDiscountMaxPkr: Number.isFinite(cleanThresholdDiscMax)
-        ? cleanThresholdDiscMax
-        : current.thresholdDiscountMaxPkr ?? 0,
+      thresholdDiscountActive: resolvedThresholdActive,
+      thresholdDiscountMinSubtotalPkr:
+        Array.isArray(body.cartRewardMilestones) && firstEnabledPctDiscount
+          ? firstEnabledPctDiscount.targetSubtotalPkr
+          : Number.isFinite(cleanThresholdDiscMin)
+            ? cleanThresholdDiscMin
+            : current.thresholdDiscountMinSubtotalPkr,
+      thresholdDiscountPct:
+        Array.isArray(body.cartRewardMilestones) && firstEnabledPctDiscount?.discountPct
+          ? firstEnabledPctDiscount.discountPct
+          : Number.isFinite(cleanThresholdDiscPct)
+            ? cleanThresholdDiscPct
+            : current.thresholdDiscountPct,
+      thresholdDiscountMaxPkr:
+        Array.isArray(body.cartRewardMilestones) && firstEnabledPctDiscount
+          ? firstEnabledPctDiscount.maxDiscountPkr ?? 0
+          : Number.isFinite(cleanThresholdDiscMax)
+            ? cleanThresholdDiscMax
+            : current.thresholdDiscountMaxPkr ?? 0,
       ...(body.thresholdDiscountMessage !== undefined
         ? {
             thresholdDiscountMessage: String(body.thresholdDiscountMessage).trim().slice(0, 180),
           }
         : {}),
+      cartRewardsEnabled: nextCartRewardsEnabled,
+      cartRewardsRotatingMessagesEnabled: nextRotatingMessagesEnabled,
+      cartRewardMilestones: nextMilestones,
       enableCod: nextEnableCod,
       enableJazzCash: nextEnableJazzCash,
       enableEasypaisa: nextEnableEasypaisa,
@@ -769,16 +2246,17 @@ async function startServer() {
         : {}),
     };
 
-      store.settings = updated;
+      const normalizedUpdated = normalizeStoreSettings(updated, DEFAULT_STORE_SETTINGS);
+      store.settings = normalizedUpdated;
       saveStore(store);
-      await upsertSupabaseSettings(updated);
-      res.json({ settings: updated });
+      await upsertSupabaseSettings(normalizedUpdated);
+      res.json({ settings: normalizedUpdated });
     } catch (err) {
       next(err);
     }
   });
 
-  app.get('/api/admin/subscribers', requireAdmin, async (_req, res, next) => {
+  app.get('/api/admin/subscribers', requireOwner, async (_req, res, next) => {
     try {
       const store = await loadActiveStore();
       res.json({ subscribers: store.subscribers });
@@ -796,7 +2274,22 @@ async function startServer() {
     }
   });
 
-  app.patch('/api/collections/:id', requireAdmin, async (req, res, next) => {
+  app.get('/api/social-feed', async (_req, res, next) => {
+    try {
+      const store = await loadActiveStore();
+      const posts = enrichInstagramPostsWithCatalog(DEFAULT_INSTAGRAM_POSTS, store.products);
+      res.json({
+        handle: ZORVIQUE_INSTAGRAM_HANDLE,
+        instagramUrl: ZORVIQUE_INSTAGRAM_URL,
+        posts,
+        source: 'api',
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.patch('/api/collections/:id', requireOwner, async (req, res, next) => {
     try {
       const id = String(req.params.id);
       const body = (req.body || {}) as Partial<HeroCollection>;
@@ -864,7 +2357,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/products', requireAdmin, async (req, res, next) => {
+  app.post('/api/products', requireAdminOrManager, async (req, res, next) => {
     try {
       const body = req.body as Partial<HoodieProduct>;
       if (!body.name || !body.category || !body.pricePkr || Number(body.pricePkr) <= 0) {
@@ -877,7 +2370,47 @@ async function startServer() {
       const cleanName = String(body.name).trim();
       const heroWord =
         (body.heroWord || cleanName).toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10) || 'ZORVIQUE';
-      const gsm = Number(body.gsm) || 480;
+      const weightUnit: 'GSM' | 'g' | 'kg' =
+        body.weightUnit === 'g' || body.weightUnit === 'kg' ? body.weightUnit : 'GSM';
+      const hasExplicitWeightValue = 'weightValue' in body;
+      const rawWeightValue = body.weightValue;
+      const explicitSpecsWeight =
+        body.specs && typeof body.specs.weight === 'string' ? body.specs.weight.trim() : undefined;
+
+      let gsm: number;
+      let weightValue: number | null | undefined;
+      let specsWeight: string;
+
+      if (rawWeightValue === null || (explicitSpecsWeight === '' && (!body.gsm || Number(body.gsm) === 0))) {
+        gsm = 0;
+        weightValue = null;
+        specsWeight = '';
+      } else if (
+        hasExplicitWeightValue &&
+        typeof rawWeightValue === 'number' &&
+        Number.isFinite(rawWeightValue) &&
+        rawWeightValue > 0
+      ) {
+        weightValue =
+          weightUnit === 'kg'
+            ? Number(rawWeightValue.toFixed(3))
+            : Math.round(rawWeightValue * 100) / 100;
+        gsm = weightUnit === 'kg' ? Math.round(weightValue * 1000) : Math.round(weightValue);
+        specsWeight = `${weightValue} ${weightUnit}`;
+      } else {
+        gsm =
+          body.gsm !== undefined && body.gsm !== null && Number.isFinite(Number(body.gsm))
+            ? Math.max(0, Math.round(Number(body.gsm)))
+            : 480;
+        specsWeight =
+          explicitSpecsWeight !== undefined
+            ? explicitSpecsWeight
+            : gsm > 0
+              ? `${gsm} GSM`
+              : '';
+        weightValue = gsm > 0 ? gsm : null;
+      }
+
       const validCollectionId =
         body.collectionId && store.collections.some((c) => c.id === body.collectionId)
           ? body.collectionId
@@ -917,7 +2450,6 @@ async function startServer() {
                 colorName: 'Chalk / Raw',
                 swatchHex: '#EDEBE4',
                 imageUrl: fallbackImg,
-                images: productImages.length > 0 ? productImages : [fallbackImg],
                 sizeInventory: buildSizeInventoryFromTotal(
                   requestedSizes,
                   Math.max(0, Math.round(Number(body.stock ?? 25))),
@@ -939,6 +2471,25 @@ async function startServer() {
           ? body.defaultVariantId
           : normalizedVariants[0]?.id;
 
+      const hasFabricInput =
+        'fabricComposition' in body || (body.specs && 'cotton' in body.specs);
+      const fabricComposition =
+        typeof body.fabricComposition === 'string'
+          ? body.fabricComposition.trim()
+          : typeof body.specs?.cotton === 'string'
+            ? body.specs.cotton.trim()
+            : '100% Combed Pakistani Cotton Fleece';
+      const specsCotton =
+        typeof body.specs?.cotton === 'string'
+          ? body.specs.cotton.trim()
+          : hasFabricInput
+            ? fabricComposition
+            : '100% Cotton';
+      const specsShrinkage =
+        typeof body.specs?.shrinkage === 'string' && body.specs.shrinkage.trim()
+          ? body.specs.shrinkage.trim()
+          : 'Pre-shrunk';
+
       const draftProduct: HoodieProduct = {
         id,
         slug: cleanName.toLowerCase().replace(/\s+/g, '-'),
@@ -949,11 +2500,15 @@ async function startServer() {
         pricePkr: sellingPrice,
         ...(compareAtPkr ? { compareAtPkr } : {}),
         gsm,
-        fabricComposition: body.fabricComposition || '100% Combed Pakistani Cotton Fleece',
+        ...(weightValue !== undefined ? { weightValue } : {}),
+        weightUnit,
+        fabricComposition,
         fitLabel: body.fitLabel || 'Boxy Dropped Shoulder',
         shortDescription:
           body.shortDescription ||
-          `A ${gsm} GSM heavyweight hoodie knitted in Faisalabad with clean architectural seams.`,
+          (specsWeight
+            ? `A ${specsWeight} heavyweight hoodie knitted in Faisalabad with clean architectural seams.`
+            : 'A heavyweight studio hoodie knitted in Faisalabad with clean architectural seams.'),
         editorialNote:
           body.editorialNote || 'Crafted in small batches for year-round wear across Pakistan.',
         badge: body.badge || 'New',
@@ -975,10 +2530,13 @@ async function startServer() {
         ...(productVideos.length > 0
           ? { videos: productVideos, videoUrl: productVideos[0] }
           : {}),
+        ...(body.recommendations && typeof body.recommendations === 'object'
+          ? { recommendations: sanitizeProductRecommendationsConfig(body.recommendations, id) }
+          : {}),
         specs: {
-          weight: `${gsm} GSM`,
-          cotton: '100% Cotton',
-          shrinkage: 'Pre-shrunk',
+          weight: specsWeight,
+          cotton: specsCotton,
+          shrinkage: specsShrinkage,
         },
         variants: normalizedVariants,
       };
@@ -989,7 +2547,21 @@ async function startServer() {
       };
 
       store.products = [newProduct, ...store.products];
-      saveStore(store);
+      const auth = requestAdminAuth.get(req);
+      if (auth) {
+        await recordActivityLog(store, {
+          actorId: auth.principal.memberId,
+          actorEmail: auth.principal.email,
+          actorRole: auth.principal.role,
+          action: 'created_product',
+          targetType: 'product',
+          targetId: newProduct.id,
+          summary: `Added product "The ${newProduct.name}" (${newProduct.category})`,
+        });
+        broadcastOwnerEvent('store_update', { reason: 'product_created', productId: newProduct.id });
+      } else {
+        saveStore(store);
+      }
       await upsertSupabaseProduct(newProduct, -store.products.length);
       res.status(201).json({ product: newProduct });
     } catch (err) {
@@ -997,7 +2569,7 @@ async function startServer() {
     }
   });
 
-  app.patch('/api/products/:id', requireAdmin, async (req, res, next) => {
+  app.patch('/api/products/:id', requireAdminOrManager, async (req, res, next) => {
     try {
       const id = String(req.params.id);
       const updates = req.body as Partial<HoodieProduct>;
@@ -1065,6 +2637,70 @@ async function startServer() {
             ? dedupeSizes(updates.sizes)
             : current.sizes;
 
+      const nextWeightUnit: 'GSM' | 'g' | 'kg' =
+        updates.weightUnit === 'g' || updates.weightUnit === 'kg' || updates.weightUnit === 'GSM'
+          ? updates.weightUnit
+          : current.weightUnit || 'GSM';
+
+      let nextGsm = current.gsm;
+      let nextWeightValue = current.weightValue;
+      let nextSpecsWeight = current.specs?.weight ?? (current.gsm > 0 ? `${current.gsm} GSM` : '');
+
+      if (
+        'weightValue' in updates ||
+        'weightUnit' in updates ||
+        'gsm' in updates ||
+        (updates.specs && 'weight' in updates.specs)
+      ) {
+        if (updates.weightValue === null) {
+          nextWeightValue = null;
+          nextGsm = 0;
+          nextSpecsWeight = '';
+        } else if (
+          typeof updates.weightValue === 'number' &&
+          Number.isFinite(updates.weightValue) &&
+          updates.weightValue > 0
+        ) {
+          nextWeightValue =
+            nextWeightUnit === 'kg'
+              ? Number(updates.weightValue.toFixed(3))
+              : Math.round(updates.weightValue * 100) / 100;
+          nextGsm =
+            nextWeightUnit === 'kg'
+              ? Math.round(nextWeightValue * 1000)
+              : Math.round(nextWeightValue);
+          nextSpecsWeight = `${nextWeightValue} ${nextWeightUnit}`;
+        } else if (
+          updates.gsm !== undefined &&
+          Number.isFinite(Number(updates.gsm)) &&
+          Number(updates.gsm) >= 0
+        ) {
+          nextGsm = Math.round(Number(updates.gsm));
+          nextWeightValue = nextGsm > 0 ? nextGsm : null;
+          nextSpecsWeight =
+            updates.specs && typeof updates.specs.weight === 'string'
+              ? updates.specs.weight.trim()
+              : nextGsm > 0
+                ? `${nextGsm} ${nextWeightUnit}`
+                : '';
+        } else if (updates.specs && typeof updates.specs.weight === 'string') {
+          nextSpecsWeight = updates.specs.weight.trim();
+        }
+      }
+
+      const nextFabric =
+        typeof updates.fabricComposition === 'string'
+          ? updates.fabricComposition.trim()
+          : updates.specs && typeof updates.specs.cotton === 'string'
+            ? updates.specs.cotton.trim()
+            : current.fabricComposition;
+      const nextSpecsCotton =
+        updates.specs && typeof updates.specs.cotton === 'string'
+          ? updates.specs.cotton.trim()
+          : typeof updates.fabricComposition === 'string'
+            ? updates.fabricComposition.trim()
+            : current.specs?.cotton ?? nextFabric;
+
       const draftUpdated: HoodieProduct = {
         ...current,
         ...(updates.name ? { name: String(updates.name).trim() } : {}),
@@ -1078,12 +2714,18 @@ async function startServer() {
           ? { stock: Math.round(Number(updates.stock)) }
           : {}),
         sizes: nextSizes,
-        ...(updates.gsm !== undefined && Number(updates.gsm) > 0
-          ? {
-              gsm: Math.round(Number(updates.gsm)),
-              specs: { ...current.specs, weight: `${Math.round(Number(updates.gsm))} GSM` },
-            }
-          : {}),
+        gsm: nextGsm,
+        ...(nextWeightValue !== undefined ? { weightValue: nextWeightValue } : {}),
+        weightUnit: nextWeightUnit,
+        fabricComposition: nextFabric,
+        specs: {
+          weight: nextSpecsWeight,
+          cotton: nextSpecsCotton,
+          shrinkage:
+            updates.specs && typeof updates.specs.shrinkage === 'string' && updates.specs.shrinkage.trim()
+              ? updates.specs.shrinkage.trim()
+              : current.specs?.shrinkage || 'Pre-shrunk',
+        },
         ...(updates.badge !== undefined ? { badge: updates.badge } : {}),
         ...(updates.shortDescription ? { shortDescription: String(updates.shortDescription) } : {}),
         ...(updates.featuredInHero !== undefined ? { featuredInHero: Boolean(updates.featuredInHero) } : {}),
@@ -1098,6 +2740,16 @@ async function startServer() {
           : typeof updates.videoUrl === 'string' && !updates.videoUrl.trim()
             ? { videos: undefined, videoUrl: undefined }
             : {}),
+        ...('recommendations' in updates
+          ? {
+              recommendations: sanitizeProductRecommendationsConfig(
+                updates.recommendations,
+                current.id
+              ),
+            }
+          : current.recommendations
+            ? { recommendations: current.recommendations }
+            : {}),
       };
 
       const updated: HoodieProduct = {
@@ -1106,7 +2758,21 @@ async function startServer() {
       };
 
       store.products[index] = updated;
-      saveStore(store);
+      const auth = requestAdminAuth.get(req);
+      if (auth) {
+        await recordActivityLog(store, {
+          actorId: auth.principal.memberId,
+          actorEmail: auth.principal.email,
+          actorRole: auth.principal.role,
+          action: 'updated_product',
+          targetType: 'product',
+          targetId: updated.id,
+          summary: `Updated product "The ${updated.name}" (PKR ${updated.pricePkr}, stock ${updated.stock})`,
+        });
+        broadcastOwnerEvent('store_update', { reason: 'product_updated', productId: updated.id });
+      } else {
+        saveStore(store);
+      }
       await upsertSupabaseProduct(updated, index);
       res.json({ product: updated });
     } catch (err) {
@@ -1114,17 +2780,32 @@ async function startServer() {
     }
   });
 
-  app.delete('/api/products/:id', requireAdmin, async (req, res, next) => {
+  app.delete('/api/products/:id', requireAdminOrManager, async (req, res, next) => {
     try {
       const id = String(req.params.id);
       const store = await loadActiveStore();
+      const targetProd = store.products.find((p) => p.id === id);
       const nextProducts = store.products.filter((p) => p.id !== id);
       if (nextProducts.length === store.products.length) {
         res.status(404).json({ error: 'Hoodie not found.' });
         return;
       }
       store.products = nextProducts;
-      saveStore(store);
+      const auth = requestAdminAuth.get(req);
+      if (auth) {
+        await recordActivityLog(store, {
+          actorId: auth.principal.memberId,
+          actorEmail: auth.principal.email,
+          actorRole: auth.principal.role,
+          action: 'deleted_product',
+          targetType: 'product',
+          targetId: id,
+          summary: `Deleted product "The ${targetProd?.name || id}"`,
+        });
+        broadcastOwnerEvent('store_update', { reason: 'product_deleted', productId: id });
+      } else {
+        saveStore(store);
+      }
       await deleteSupabaseProduct(id);
       res.json({ deletedId: id });
     } catch (err) {
@@ -1132,9 +2813,29 @@ async function startServer() {
     }
   });
 
-  app.get('/api/orders', requireAdmin, async (_req, res, next) => {
+  app.get('/api/orders', requireAdminOrManager, async (req, res, next) => {
     try {
-      const store = await loadActiveStore();
+      const auth = requestAdminAuth.get(req);
+      const store = auth?.store || (await loadActiveStore());
+      if (auth && auth.principal.role === 'manager') {
+        const recentOrderViewLog = (store.adminActivityLogs || []).find(
+          (l) =>
+            l.actorId === auth.principal.memberId &&
+            l.action === 'viewed_orders' &&
+            Date.now() - Date.parse(l.createdAt) < 2 * 60 * 1000
+        );
+        if (!recentOrderViewLog) {
+          await recordActivityLog(store, {
+            actorId: auth.principal.memberId,
+            actorEmail: auth.principal.email,
+            actorRole: 'manager',
+            action: 'viewed_orders',
+            targetType: 'order',
+            summary: `Viewed customer orders list (${store.orders.length} orders)`,
+          });
+          broadcastOwnerEvent('presence', { memberId: auth.principal.memberId, reason: 'activity' });
+        }
+      }
       res.json({ orders: store.orders });
     } catch (err) {
       next(err);
@@ -1278,6 +2979,19 @@ async function startServer() {
         const nowIso = new Date().toISOString();
         const orderNumber = generateNextOrderNumber(store.orders);
         const trackingToken = crypto.randomBytes(16).toString('hex');
+        const orderRewardSnapshot =
+          totals.discountType === 'promo'
+            ? {
+                freeShippingUnlocked: totals.rewards.freeShippingUnlocked,
+                ...(totals.rewards.freeShippingMilestone?.id
+                  ? { freeShippingMilestoneId: totals.rewards.freeShippingMilestone.id }
+                  : {}),
+                unlockedMilestoneIds: totals.rewards.unlockedMilestones
+                  .filter((m) => m.rewardType === 'free_shipping')
+                  .map((m) => m.id),
+              }
+            : totals.rewards.rewardSnapshot;
+
         const newOrder: OrderRecord = {
           id: `ord-${Date.now().toString(36)}`,
           orderNumber,
@@ -1292,12 +3006,20 @@ async function startServer() {
                 discountPct: totals.discountPct,
                 discountType: totals.discountType,
                 discountedSubtotalPkr: totals.discountedSubtotalPkr,
-                ...(totals.discountType === 'threshold'
-                  ? { thresholdMinSubtotalPkr: totals.thresholdDiscountMinSubtotalPkr }
+                ...(totals.discountType === 'threshold' || totals.discountType === 'fixed'
+                  ? {
+                      thresholdMinSubtotalPkr:
+                        totals.rewards.highestDiscountMilestone?.targetSubtotalPkr ??
+                        totals.thresholdDiscountMinSubtotalPkr,
+                    }
                   : {}),
                 ...(totals.discountType === 'promo' ? { promoCode: settings.promoCode } : {}),
               }
             : { discountedSubtotalPkr: totals.discountedSubtotalPkr }),
+          ...(orderRewardSnapshot.unlockedMilestoneIds.length > 0 ||
+          orderRewardSnapshot.freeShippingUnlocked
+            ? { rewardSnapshot: orderRewardSnapshot }
+            : {}),
           shippingPkr: totals.shippingPkr,
           totalPkr: totals.totalPkr,
           trackingToken,
@@ -1325,6 +3047,10 @@ async function startServer() {
             updateSupabaseProductStock(p.id, p.stock, p.variants)
           )
         );
+        broadcastOwnerEvent('store_update', {
+          reason: 'new_order',
+          orderNumber: newOrder.orderNumber,
+        });
         return { status: 201, body: { order: newOrder, products: store.products } };
       });
 
@@ -1334,22 +3060,27 @@ async function startServer() {
     }
   });
 
-  // Customer self-cancellation is disabled; only authorized admins can cancel orders via /api/orders/:id.
-  app.post('/api/orders/cancel', (req, res) => {
-    const verifiedAdmin = verifyAdminToken(req.headers.authorization);
-    if (!verifiedAdmin) {
-      res.status(403).json({
-        error: 'Online order cancellation is restricted to store administrators. Please contact support.',
+  // Customer self-cancellation is disabled; only authorized Owners can cancel orders via /api/orders/:id.
+  app.post('/api/orders/cancel', async (req, res, next) => {
+    try {
+      const auth = await authenticateAdminSession(extractBearerToken(req.headers.authorization));
+      if (!auth || auth.principal.role !== 'owner') {
+        res.status(403).json({
+          error: 'Online order cancellation is restricted to the Store Owner.',
+        });
+        return;
+      }
+      res.status(400).json({
+        error: 'Use PATCH /api/orders/:id with status="Cancelled" from the Admin Console.',
       });
-      return;
+    } catch (err) {
+      next(err);
     }
-    res.status(400).json({
-      error: 'Use PATCH /api/orders/:id with status="Cancelled" from the Admin Console.',
-    });
   });
 
-  app.patch('/api/orders/:id', requireAdmin, async (req, res, next) => {
+  app.patch('/api/orders/:id', requireAdminOrManager, async (req, res, next) => {
     try {
+      const auth = requestAdminAuth.get(req);
       const result = await withOrderLock(async () => {
         const id = String(req.params.id);
         const { status, cancellationReason } = req.body as {
@@ -1395,7 +3126,10 @@ async function startServer() {
           order.cancelledAt = nowIso;
           order.cancelledBy = 'admin';
           order.cancellationReason =
-            String(cancellationReason || '').trim().slice(0, 240) || 'Cancelled by store admin';
+            String(cancellationReason || '').trim().slice(0, 240) ||
+            (auth?.principal.role === 'manager'
+              ? 'Cancelled by store manager'
+              : 'Cancelled by store admin');
           order.stockRestored = true;
         }
 
@@ -1413,7 +3147,20 @@ async function startServer() {
         });
         order.statusHistory = history;
 
-        saveStore(store);
+        if (auth && auth.principal.role === 'manager') {
+          await recordActivityLog(store, {
+            actorId: auth.principal.memberId,
+            actorEmail: auth.principal.email,
+            actorRole: 'manager',
+            action: 'updated_order_status',
+            targetType: 'order',
+            targetId: order.id,
+            summary: `Updated order ${order.orderNumber} status to ${status}`,
+          });
+          broadcastOwnerEvent('presence', { memberId: auth.principal.memberId, reason: 'activity' });
+        } else {
+          saveStore(store);
+        }
         await updateSupabaseOrder(order);
         if (restoredProducts.length > 0) {
           await Promise.all(
@@ -1825,7 +3572,7 @@ async function startServer() {
     }
   });
 
-  app.get('/api/admin/reviews', requireAdmin, async (_req, res, next) => {
+  app.get('/api/admin/reviews', requireOwner, async (_req, res, next) => {
     try {
       const store = await loadActiveStore();
       res.json({ reviews: store.reviews || [] });
@@ -1834,7 +3581,7 @@ async function startServer() {
     }
   });
 
-  app.patch('/api/admin/reviews/:id', requireAdmin, async (req, res, next) => {
+  app.patch('/api/admin/reviews/:id', requireOwner, async (req, res, next) => {
     try {
       const id = String(req.params.id || '').trim();
       const status = String(req.body?.status || '').trim() as ReviewStatus;
@@ -1866,7 +3613,7 @@ async function startServer() {
     }
   });
 
-  app.delete('/api/admin/reviews/:id', requireAdmin, async (req, res, next) => {
+  app.delete('/api/admin/reviews/:id', requireOwner, async (req, res, next) => {
     try {
       const id = String(req.params.id || '').trim();
       const store = await loadActiveStore();

@@ -5,6 +5,7 @@ import { OrderRecord, OrderStatus } from '../lib/types';
 
 interface AdminOrderDetailModalProps {
   order: OrderRecord | null;
+  canEditStatus?: boolean;
   onClose: () => void;
   onUpdateStatus: (
     orderId: string,
@@ -23,6 +24,7 @@ const ADMIN_STATUSES: OrderStatus[] = [
 
 export const AdminOrderDetailModal: React.FC<AdminOrderDetailModalProps> = ({
   order,
+  canEditStatus = true,
   onClose,
   onUpdateStatus,
 }) => {
@@ -164,11 +166,13 @@ export const AdminOrderDetailModal: React.FC<AdminOrderDetailModalProps> = ({
               <>
                 <div className="flex justify-between text-[#6EE7B7]">
                   <span>
-                    {order.discountType === 'threshold'
-                      ? `Threshold Discount${order.discountPct ? ` (${order.discountPct}% OFF)` : ''}`
-                      : `Promo${order.promoCode ? ` (${order.promoCode})` : ''}${
-                          order.discountPct ? ` · ${order.discountPct}%` : ''
-                        }`}
+                    {order.discountType === 'fixed'
+                      ? `Cart Reward (${order.rewardSnapshot?.discountTitle || 'Discount'})`
+                      : order.discountType === 'threshold'
+                        ? `Cart Reward${order.discountPct ? ` (${order.discountPct}% OFF)` : ''}`
+                        : `Promo${order.promoCode ? ` (${order.promoCode})` : ''}${
+                            order.discountPct ? ` · ${order.discountPct}%` : ''
+                          }`}
                   </span>
                   <span className="font-mono tabular-nums">
                     −{formatPKR(order.discountPkr)}
@@ -250,12 +254,17 @@ export const AdminOrderDetailModal: React.FC<AdminOrderDetailModalProps> = ({
           </div>
         )}
 
-        {/* Update Status Form */}
-        {order.status !== 'Cancelled' && (
-          <form
-            onSubmit={handleApplyStatus}
-            className="pt-4 border-t border-[#242422] space-y-3"
-          >
+        {/* Update Status Form (Owner Only) */}
+        {!canEditStatus ? (
+          <div className="pt-4 border-t border-[#242422] text-[12px] text-[#A1A19A]">
+            View-only order access: Managers can inspect order details and customer contact info. Only the Store Owner can modify or cancel order statuses.
+          </div>
+        ) : (
+          order.status !== 'Cancelled' && (
+            <form
+              onSubmit={handleApplyStatus}
+              className="pt-4 border-t border-[#242422] space-y-3"
+            >
             {error && (
               <p role="alert" className="text-[12px] text-[#FCA5A5]">
                 {error}
@@ -305,6 +314,7 @@ export const AdminOrderDetailModal: React.FC<AdminOrderDetailModalProps> = ({
               </div>
             </div>
           </form>
+          )
         )}
       </div>
     </div>

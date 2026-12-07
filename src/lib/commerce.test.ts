@@ -2,13 +2,20 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildAdminOrderWhatsAppUrl,
+  buildDefaultCartRewardMilestones,
   calculateCartTotals,
   canCancelOrder,
   computeAdminStats,
+  computeMilestoneDiscountPkr,
+  computePiecewiseRewardsProgress,
   deriveHeroWord,
+  evaluateCartRewards,
   filterAndSortHoodies,
   formatInternationalPakistanPhone,
+  formatMilestoneUnlockedMessage,
   formatPKR,
+  formatProductWeight,
+  formatRewardShortLabel,
   formatThresholdUnlockedMessage,
   generateNextOrderNumber,
   getCancellationIneligibleReason,
@@ -22,15 +29,22 @@ import {
   getVariantSku,
   getVariantStock,
   isVariantSizeAvailable,
+  normalizeCartRewardMilestones,
   normalizeCollections,
   normalizeProducts,
   normalizeStoreSettings,
+  normalizeVariant,
+  parseProductWeightFields,
   parseStoredCart,
   phonesMatch,
   resolveCollectionProducts,
+  resolveProductRecommendations,
   restoreOrderStockOnce,
   sanitizeOrderForTracking,
+  sanitizeProductRecommendationsConfig,
+  splitPKR,
   validateAndApplyOrderStock,
+  validateNewsletterEmail,
   validatePakistanCheckout,
   validateProductReviewInput,
 } from './commerce';
@@ -186,7 +200,40 @@ test('deriveHeroWord normalizes editable collection names and resolveCollectionP
     const resolved = resolveCollectionProducts(col, INITIAL_HOODIES);
     assert.ok(resolved.length >= 1);
     assert.equal(resolved[0].id, col.productId);
+    for (const item of resolved) {
+      if (item.id !== col.productId) {
+        assert.equal(item.featuredInHero, true);
+      }
+    }
   }
+
+  // Regular store product with featuredInHero: false must NOT show up in Hero section
+  const streetwearCol = INITIAL_COLLECTIONS.find((c) => c.id === 'col-streetwear')!;
+  const nonHeroProduct: HoodieProduct = {
+    ...INITIAL_HOODIES[0],
+    id: 'zrv-womens-fleece-nonhero',
+    name: "Women's Stitched Fleece Printed Fleece Jacket",
+    collectionId: 'col-streetwear',
+    featuredInHero: false,
+  };
+  const resolvedWithNonHero = resolveCollectionProducts(streetwearCol, [
+    ...INITIAL_HOODIES,
+    nonHeroProduct,
+  ]);
+  assert.equal(
+    resolvedWithNonHero.some((p) => p.id === 'zrv-womens-fleece-nonhero'),
+    false
+  );
+
+  // Only when marked featuredInHero: true does it appear under its Hero tab
+  const resolvedWithHeroEligible = resolveCollectionProducts(streetwearCol, [
+    ...INITIAL_HOODIES,
+    { ...nonHeroProduct, featuredInHero: true },
+  ]);
+  assert.equal(
+    resolvedWithHeroEligible.some((p) => p.id === 'zrv-womens-fleece-nonhero'),
+    true
+  );
 });
 
 test('promo discounts and low-stock (<5) threshold calculate accurately', () => {
@@ -752,3 +799,622 @@ test('validateProductReviewInput validates star rating, review body, product sel
   assert.equal(valid.valid, true);
   assert.deepEqual(valid.errors, {});
 });
+
+test('multi-tier cart rewards evaluate free shipping, 10% OFF, 15% OFF, fixed discounts, non-stacking, and revocation', () => {
+  const makeItem = (
+    productId: string,
+    variantId: string,
+    size: 'M' | 'L',
+    pricePkr: number,
+    quantity: number
+  ): CartItem => ({
+    key: `${productId}::${variantId}::${size}`,
+    productId,
+    productName: productId,
+    category: 'Heavyweight',
+    variantId,
+    colorName: 'Chalk / Raw',
+    imageUrl: '',
+    size,
+    pricePkr,
+    quantity,
+  });
+
+  const settings = normalizeStoreSettings(
+    {
+      ...DEFAULT_STORE_SETTINGS,
+      freeShippingThresholdPkr: 12000,
+      standardShippingPkr: 350,
+      cartRewardsEnabled: true,
+      cartRewardMilestones: [
+        {
+          id: 'rw-ship',
+          enabled: true,
+          targetSubtotalPkr: 12000,
+          rewardType: 'free_shipping',
+          title: 'FREE SHIPPING',
+          order: 0,
+        },
+        {
+          id: 'rw-10',
+          enabled: true,
+          targetSubtotalPkr: 15000,
+          rewardType: 'percentage_discount',
+          discountPct: 10,
+          title: '10% OFF',
+          order: 1,
+        },
+        {
+          id: 'rw-15',
+          enabled: true,
+          targetSubtotalPkr: 20000,
+          rewardType: 'percentage_discount',
+          discountPct: 15,
+          title: '15% OFF',
+          order: 2,
+        },
+      ],
+    },
+    DEFAULT_STORE_SETTINGS
+  );
+  const tOpts = getThresholdDiscountOptions(settings);
+
+  // 1. Below Milestone 1 (PKR 9,800): shipping charged, no discount, next milestone is FREE SHIPPING
+  const belowM1 = calculateCartTotals(
+    [makeItem('zrv-kora', 'v1', 'L', 9800, 1)],
+    settings.freeShippingThresholdPkr,
+    settings.standardShippingPkr,
+    0,
+    tOpts
+  );
+  assert.equal(belowM1.subtotalPkr, 9800);
+  assert.equal(belowM1.shippingPkr, 350);
+  assert.equal(belowM1.discountPkr, 0);
+  assert.equal(belowM1.totalPkr, 10150);
+  assert.equal(belowM1.rewards.nextMilestone?.id, 'rw-ship');
+  assert.equal(belowM1.rewards.nextRemainingPkr, 2200);
+  assert.equal(belowM1.rewards.freeShippingUnlocked, false);
+
+  // 2. Reach Milestone 1 (PKR 12,000): Free shipping unlocked, discount 0, next milestone is 10% OFF
+  const atM1 = calculateCartTotals(
+    [makeItem('zrv-kora', 'v1', 'L', 12000, 1)],
+    settings.freeShippingThresholdPkr,
+    settings.standardShippingPkr,
+    0,
+    tOpts
+  );
+  assert.equal(atM1.shippingPkr, 0);
+  assert.equal(atM1.discountPkr, 0);
+  assert.equal(atM1.totalPkr, 12000);
+  assert.equal(atM1.rewards.freeShippingUnlocked, true);
+  assert.equal(atM1.rewards.nextMilestone?.id, 'rw-10');
+  assert.equal(atM1.rewards.nextRemainingPkr, 3000);
+
+  // 3. Reach Tier 2 (PKR 15,000): Free shipping + 10% OFF (1,500 discount)
+  const atM2 = calculateCartTotals(
+    [makeItem('zrv-kora', 'v1', 'L', 15000, 1)],
+    settings.freeShippingThresholdPkr,
+    settings.standardShippingPkr,
+    0,
+    tOpts
+  );
+  assert.equal(atM2.shippingPkr, 0);
+  assert.equal(atM2.discountType, 'threshold');
+  assert.equal(atM2.discountPct, 10);
+  assert.equal(atM2.discountPkr, 1500);
+  assert.equal(atM2.totalPkr, 13500);
+  assert.equal(atM2.rewards.nextMilestone?.id, 'rw-15');
+
+  // 4. Reach Tier 3 with multi-product cart (9,800 + 2 * 5,400 = 20,600):
+  // Highest discount tier (15% = 3,090) applies WITHOUT stacking 10% (2,060)
+  const atM3 = calculateCartTotals(
+    [
+      makeItem('zrv-kora', 'v1', 'L', 9800, 1),
+      makeItem('zrv-zenith', 'v2', 'M', 5400, 2),
+    ],
+    settings.freeShippingThresholdPkr,
+    settings.standardShippingPkr,
+    0,
+    tOpts
+  );
+  assert.equal(atM3.subtotalPkr, 20600);
+  assert.equal(atM3.discountType, 'threshold');
+  assert.equal(atM3.discountPct, 15);
+  assert.equal(atM3.discountPkr, 3090);
+  assert.equal(atM3.shippingPkr, 0);
+  assert.equal(atM3.totalPkr, 17510);
+  assert.equal(atM3.rewards.nextMilestone, null);
+  assert.equal(atM3.rewards.unlockedMilestones.length, 3);
+  assert.equal(atM3.rewards.overallProgressPct, 100);
+
+  // 5. Dropping quantity back down below 20k and 12k revokes rewards cleanly
+  const droppedToM2 = calculateCartTotals(
+    [
+      makeItem('zrv-kora', 'v1', 'L', 9800, 1),
+      makeItem('zrv-zenith', 'v2', 'M', 5400, 1),
+    ],
+    settings.freeShippingThresholdPkr,
+    settings.standardShippingPkr,
+    0,
+    tOpts
+  );
+  assert.equal(droppedToM2.subtotalPkr, 15200);
+  assert.equal(droppedToM2.discountPct, 10);
+  assert.equal(droppedToM2.discountPkr, 1520);
+  assert.equal(droppedToM2.shippingPkr, 0);
+
+  // 6. Fixed amount discount milestone picks highest saving and never produces negative total
+  const withFixedSettings = normalizeStoreSettings(
+    {
+      ...settings,
+      cartRewardMilestones: [
+        ...(settings.cartRewardMilestones || []),
+        {
+          id: 'rw-fixed-vip',
+          enabled: true,
+          targetSubtotalPkr: 24000,
+          rewardType: 'fixed_discount',
+          discountAmountPkr: 5000,
+          title: 'PKR 5,000 OFF',
+          order: 3,
+        },
+      ],
+    },
+    DEFAULT_STORE_SETTINGS
+  );
+  const fixedRes = calculateCartTotals(
+    [makeItem('zrv-kora', 'v1', 'L', 12500, 2)],
+    12000,
+    350,
+    0,
+    getThresholdDiscountOptions(withFixedSettings)
+  );
+  // At 25,000: 15% = 3,750 vs Fixed 5,000 -> Fixed wins cleanly
+  assert.equal(fixedRes.discountType, 'fixed');
+  assert.equal(fixedRes.discountPkr, 5000);
+  assert.equal(fixedRes.totalPkr, 20000);
+  assert.equal(fixedRes.discountTitle, 'PKR 5,000 OFF');
+
+  // Extreme safety: fixed discount > subtotal clamps safely to subtotal (total >= 0)
+  assert.equal(
+    computeMilestoneDiscountPkr(
+      {
+        id: 'extreme',
+        enabled: true,
+        targetSubtotalPkr: 1000,
+        rewardType: 'fixed_discount',
+        discountAmountPkr: 99999,
+      },
+      4500
+    ),
+    4500
+  );
+
+  // 7. Promo code (25% = 5,150) beats tier 3 (15% = 3,090) and never stacks
+  const promoBeatsTier = calculateCartTotals(
+    [
+      makeItem('zrv-kora', 'v1', 'L', 9800, 1),
+      makeItem('zrv-zenith', 'v2', 'M', 5400, 2),
+    ],
+    settings.freeShippingThresholdPkr,
+    settings.standardShippingPkr,
+    25,
+    tOpts
+  );
+  assert.equal(promoBeatsTier.discountType, 'promo');
+  assert.equal(promoBeatsTier.discountPkr, 5150);
+  assert.equal(promoBeatsTier.thresholdDiscountApplied, false);
+
+  // 8. Disabling Cart Rewards disables discount milestones while preserving fallback Free Shipping threshold
+  const rewardsOff = normalizeStoreSettings(
+    {
+      ...settings,
+      cartRewardsEnabled: false,
+    },
+    DEFAULT_STORE_SETTINGS
+  );
+  const offRes = calculateCartTotals(
+    [makeItem('zrv-kora', 'v1', 'L', 11000, 2)],
+    rewardsOff.freeShippingThresholdPkr,
+    rewardsOff.standardShippingPkr,
+    0,
+    getThresholdDiscountOptions(rewardsOff)
+  );
+  assert.equal(offRes.discountPkr, 0);
+  assert.equal(offRes.shippingPkr, 0); // freeShippingThresholdPkr 12k still preserved
+
+  // 9. Helper formatting, piecewise spacing, and order tracking sanitization
+  assert.equal(
+    formatRewardShortLabel({
+      rewardType: 'free_shipping',
+    }),
+    'FREE SHIPPING'
+  );
+  assert.equal(
+    formatMilestoneUnlockedMessage({
+      id: 'b',
+      enabled: true,
+      targetSubtotalPkr: 15000,
+      rewardType: 'fixed_discount',
+      discountAmountPkr: 2000,
+      message: 'Claimed {amount} ({reward})',
+    }),
+    'Claimed PKR 2,000 (PKR 2,000 OFF)'
+  );
+  const pw = computePiecewiseRewardsProgress(12000, settings.cartRewardMilestones || []);
+  assert.equal(pw.markerPositionsPct.length, 3);
+  assert.equal(pw.overallProgressPct, pw.markerPositionsPct[0]);
+
+  const sortedNormalized = normalizeCartRewardMilestones([
+    { id: 'high', enabled: true, targetSubtotalPkr: 22000, rewardType: 'percentage_discount', discountPct: 20 },
+    { id: 'low', enabled: true, targetSubtotalPkr: 10000, rewardType: 'free_shipping' },
+  ]);
+  assert.equal(sortedNormalized[0].id, 'low');
+  assert.equal(sortedNormalized[1].id, 'high');
+
+  const defaults = buildDefaultCartRewardMilestones({ freeShippingThresholdPkr: 12000 });
+  assert.equal(defaults.length, 3);
+
+  const sanitizedWithSnapshot = sanitizeOrderForTracking({
+    id: 'ord-snap',
+    orderNumber: 'ZRV-1099',
+    createdAt: new Date().toISOString(),
+    status: 'Pending',
+    items: [],
+    subtotalPkr: 20000,
+    shippingPkr: 0,
+    discountPkr: 3000,
+    discountType: 'threshold',
+    totalPkr: 17000,
+    rewardSnapshot: {
+      freeShippingUnlocked: true,
+      freeShippingMilestoneId: 'rw-ship',
+      discountMilestoneId: 'rw-15',
+      discountRewardType: 'percentage_discount',
+      discountTitle: '15% OFF',
+      discountPct: 15,
+      discountAmountPkr: 3000,
+      unlockedMilestoneIds: ['rw-ship', 'rw-15'],
+    },
+    customer: {
+      fullName: 'Sara',
+      phone: '03001234567',
+      email: 'sara@example.com',
+      city: 'Lahore',
+      address: 'Street 1',
+      postalCode: '54000',
+      paymentMethod: 'COD',
+    },
+  });
+  assert.equal(sanitizedWithSnapshot.rewardSnapshot?.discountTitle, '15% OFF');
+  assert.deepEqual(sanitizedWithSnapshot.rewardSnapshot?.unlockedMilestoneIds, ['rw-ship', 'rw-15']);
+
+  const evalEmpty = evaluateCartRewards(0, { thresholdOptions: tOpts });
+  assert.equal(evalEmpty.unlockedMilestones.length, 0);
+  assert.equal(evalEmpty.overallProgressPct, 0);
+});
+
+test('splitPKR, multi-photo product fallback, custom fabric/weight units, and fixed discount 0 minimum', () => {
+  // 1. splitPKR separates currency label cleanly from numeric string
+  assert.deepEqual(splitPKR(3499), { currency: 'PKR', amount: '3,499' });
+  assert.deepEqual(splitPKR(125000), { currency: 'PKR', amount: '125,000' });
+
+  // 2. Multi-photo product gallery fallback & primary image ordering
+  const multiPhotoProduct: HoodieProduct = {
+    ...INITIAL_HOODIES[0],
+    id: 'prod-multi',
+    primaryImageUrl: '/p2.jpg',
+    images: ['/p2.jpg', '/p1.jpg', '/p3.jpg'],
+    variants: [
+      // Variant saved without separate color gallery (empty images array)
+      normalizeVariant(
+        {
+          id: 'v-default',
+          colorName: 'Chalk / Raw',
+          swatchHex: '#EDEBE4',
+          imageUrl: '/p2.jpg',
+          images: [],
+        },
+        0,
+        '/p2.jpg'
+      ),
+      // Legacy bug case: variant mistakenly had single auto-fallback copy of primary image
+      {
+        id: 'v-legacy-copy',
+        colorName: 'Grey',
+        swatchHex: '#888888',
+        imageUrl: '/p2.jpg',
+        images: ['/p2.jpg'],
+      },
+      // Variant with its own color-specific multi-photo gallery
+      normalizeVariant(
+        {
+          id: 'v-charcoal',
+          colorName: 'Charcoal',
+          swatchHex: '#1F1F1D',
+          imageUrl: '/c1.jpg',
+          images: ['/c1.jpg', '/c2.jpg'],
+        },
+        2,
+        '/p2.jpg'
+      ),
+    ],
+  };
+
+  assert.equal(multiPhotoProduct.variants[0].images, undefined);
+  assert.deepEqual(getVariantImages(multiPhotoProduct.variants[0], multiPhotoProduct), [
+    '/p2.jpg',
+    '/p1.jpg',
+    '/p3.jpg',
+  ]);
+  assert.deepEqual(getVariantImages(multiPhotoProduct.variants[1], multiPhotoProduct), [
+    '/p2.jpg',
+    '/p1.jpg',
+    '/p3.jpg',
+  ]);
+  assert.deepEqual(getVariantImages(multiPhotoProduct.variants[2], multiPhotoProduct), [
+    '/c1.jpg',
+    '/c2.jpg',
+  ]);
+  const singleLeadWithMultiProd = getVariantImages(
+    {
+      id: 'v-red',
+      colorName: 'Red',
+      swatchHex: '#CC2222',
+      imageUrl: '/red-lead.jpg',
+      images: ['/red-lead.jpg'],
+    },
+    multiPhotoProduct
+  );
+  assert.deepEqual(singleLeadWithMultiProd, ['/red-lead.jpg', '/p2.jpg', '/p1.jpg', '/p3.jpg']);
+
+  // 3. Weight measurement units (GSM, g, kg) & optional weight + custom fabric preservation
+  const gramProduct = normalizeProducts(
+    [
+      {
+        ...INITIAL_HOODIES[0],
+        id: 'prod-gram',
+        gsm: 450,
+        weightValue: 450,
+        weightUnit: 'g',
+        fabricComposition: 'French Terry',
+        specs: { weight: '450 g', cotton: 'French Terry', shrinkage: 'Pre-shrunk' },
+      },
+    ],
+    INITIAL_HOODIES
+  )[0];
+  assert.equal(formatProductWeight(gramProduct), '450 g');
+  assert.equal(gramProduct.fabricComposition, 'French Terry');
+  assert.equal(gramProduct.specs.cotton, 'French Terry');
+  assert.deepEqual(parseProductWeightFields(gramProduct), { weightValue: '450', weightUnit: 'g' });
+
+  const kgProduct = normalizeProducts(
+    [
+      {
+        ...INITIAL_HOODIES[0],
+        id: 'prod-kg',
+        gsm: 450,
+        weightValue: 0.45,
+        weightUnit: 'kg',
+        fabricComposition: 'Heavyweight Fleece Custom 80/20',
+        specs: {
+          weight: '0.45 kg',
+          cotton: 'Heavyweight Fleece Custom 80/20',
+          shrinkage: 'Pre-shrunk',
+        },
+      },
+    ],
+    INITIAL_HOODIES
+  )[0];
+  assert.equal(formatProductWeight(kgProduct), '0.45 kg');
+  assert.deepEqual(parseProductWeightFields(kgProduct), { weightValue: '0.45', weightUnit: 'kg' });
+
+  const optionalBlankProduct = normalizeProducts(
+    [
+      {
+        ...INITIAL_HOODIES[0],
+        id: 'prod-noweight',
+        gsm: 0,
+        weightValue: null,
+        weightUnit: 'GSM',
+        fabricComposition: '',
+        specs: { weight: '', cotton: '', shrinkage: 'Pre-shrunk' },
+      },
+    ],
+    INITIAL_HOODIES
+  )[0];
+  assert.equal(optionalBlankProduct.gsm, 0);
+  assert.equal(formatProductWeight(optionalBlankProduct), '');
+  assert.equal(optionalBlankProduct.specs.cotton, '');
+  assert.deepEqual(parseProductWeightFields(optionalBlankProduct), {
+    weightValue: '',
+    weightUnit: 'GSM',
+  });
+
+  // 4. Fixed Amount Discount minimum 0 is accepted cleanly and applies 0 discount
+  const zeroFixedMilestones = normalizeCartRewardMilestones([
+    {
+      id: 'rw-ship',
+      enabled: true,
+      targetSubtotalPkr: 12000,
+      rewardType: 'free_shipping',
+      title: 'FREE SHIPPING',
+    },
+    {
+      id: 'rw-fixed-zero',
+      enabled: true,
+      targetSubtotalPkr: 15000,
+      rewardType: 'fixed_discount',
+      discountAmountPkr: 0,
+      title: 'PKR 0 OFF',
+    },
+  ]);
+  assert.equal(zeroFixedMilestones[1].discountAmountPkr, 0);
+  assert.equal(computeMilestoneDiscountPkr(zeroFixedMilestones[1], 20000), 0);
+
+  const zeroFixedSettings = normalizeStoreSettings(
+    {
+      ...DEFAULT_STORE_SETTINGS,
+      freeShippingThresholdPkr: 12000,
+      standardShippingPkr: 350,
+      cartRewardsEnabled: true,
+      cartRewardMilestones: zeroFixedMilestones,
+    },
+    DEFAULT_STORE_SETTINGS
+  );
+  const zeroTotals = calculateCartTotals(
+    [
+      {
+        key: 'zrv-kora::v1::L',
+        productId: 'zrv-kora',
+        productName: 'Kora',
+        category: 'Heavyweight',
+        variantId: 'v1',
+        colorName: 'Chalk / Raw',
+        imageUrl: '',
+        size: 'L',
+        pricePkr: 18000,
+        quantity: 1,
+      },
+    ],
+    zeroFixedSettings.freeShippingThresholdPkr,
+    zeroFixedSettings.standardShippingPkr,
+    0,
+    getThresholdDiscountOptions(zeroFixedSettings)
+  );
+  assert.equal(zeroTotals.subtotalPkr, 18000);
+  assert.equal(zeroTotals.discountPkr, 0);
+  assert.equal(zeroTotals.shippingPkr, 0);
+  assert.equal(zeroTotals.totalPkr, 18000);
+});
+
+test('resolveProductRecommendations enforces manual-only priority, auto fallback, self/OOS exclusion, and section toggles', () => {
+  const baseProd = (
+    id: string,
+    name: string,
+    category: HoodieProduct['category'],
+    pricePkr: number,
+    stock: number,
+    collectionId = 'col-daily-wear'
+  ): HoodieProduct => ({
+    ...INITIAL_HOODIES[0],
+    id,
+    slug: id,
+    name,
+    category,
+    collectionId,
+    pricePkr,
+    stock,
+    variants: [
+      {
+        id: `${id}-v1`,
+        colorName: 'Black',
+        swatchHex: '#111111',
+        imageUrl: `/${id}.jpg`,
+        stock,
+      },
+    ],
+  });
+
+  const current = baseProd('p-current', 'Monolith Heavy', 'Heavyweight', 10500, 12);
+  const cheaperSameCat = baseProd('p-cheap-hw', 'Kora Light', 'Heavyweight', 7800, 8);
+  const cheaperZip = baseProd('p-cheap-zip', 'Drift Zip', 'Zip-Up', 6900, 6, 'col-gym-wear');
+  const expensiveSimilar = baseProd('p-exp-hw', 'Atelier Pro', 'Heavyweight', 12900, 10);
+  const oosCheapest = baseProd('p-oos', 'Sold Out Deal', 'Heavyweight', 4200, 0);
+  const extraSimilar = baseProd('p-extra', 'Core Essential', 'Essential', 8900, 5);
+
+  const catalog = [current, cheaperSameCat, cheaperZip, expensiveSimilar, oosCheapest, extraSimilar];
+
+  // 1. Auto fallback: excludes self & OOS, prefers relevant lower-priced item for Better Deal, ranks similar items
+  const autoRes = resolveProductRecommendations(current, catalog);
+  assert.equal(autoRes.betterDealSource, 'auto');
+  assert.equal(autoRes.similarSource, 'auto');
+  assert.equal(autoRes.betterDeals.length, 1);
+  assert.notEqual(autoRes.betterDeals[0].product.id, current.id);
+  assert.notEqual(autoRes.betterDeals[0].product.id, oosCheapest.id);
+  assert.equal(autoRes.betterDeals[0].product.id, 'p-cheap-hw');
+  assert.equal(autoRes.betterDeals[0].savingsPkr, 2700);
+  assert.ok(autoRes.betterDeals[0].savingsPct > 0);
+  assert.equal(autoRes.similarProducts.some((p) => p.id === current.id), false);
+  assert.equal(autoRes.similarProducts.some((p) => p.id === oosCheapest.id), false);
+  assert.ok(autoRes.similarProducts.length >= 2);
+
+  // 2. Manual attachments strictly override & NEVER mix with automatic recommendations
+  const withManual: HoodieProduct = {
+    ...current,
+    recommendations: sanitizeProductRecommendationsConfig(
+      {
+        betterDealEnabled: true,
+        similarProductsEnabled: true,
+        betterDealProductIds: ['p-current', 'p-cheap-zip', 'p-oos', 'p-cheap-zip'],
+        similarProductIds: ['p-extra', 'p-exp-hw', 'p-current'],
+      },
+      current.id
+    ),
+  };
+  const manualRes = resolveProductRecommendations(withManual, catalog);
+  assert.equal(manualRes.betterDealSource, 'manual');
+  assert.equal(manualRes.similarSource, 'manual');
+  assert.deepEqual(
+    manualRes.betterDeals.map((b) => b.product.id),
+    ['p-cheap-zip']
+  );
+  // Preserves exact admin order & does NOT append p-cheap-hw or p-cheap-zip into Similar Products
+  assert.deepEqual(
+    manualRes.similarProducts.map((p) => p.id),
+    ['p-extra', 'p-exp-hw']
+  );
+
+  // 3. Removing manual attachments cleanly restores automatic recommendations
+  const detached: HoodieProduct = {
+    ...current,
+    recommendations: {
+      betterDealEnabled: true,
+      similarProductsEnabled: true,
+      betterDealProductIds: [],
+      similarProductIds: [],
+    },
+  };
+  const restoredAuto = resolveProductRecommendations(detached, catalog);
+  assert.equal(restoredAuto.betterDealSource, 'auto');
+  assert.equal(restoredAuto.similarSource, 'auto');
+  assert.equal(restoredAuto.betterDeals[0].product.id, 'p-cheap-hw');
+
+  // 4. Disabling sections hides them cleanly
+  const disabled: HoodieProduct = {
+    ...current,
+    recommendations: {
+      betterDealEnabled: false,
+      similarProductsEnabled: false,
+      betterDealProductIds: ['p-cheap-zip'],
+      similarProductIds: ['p-extra'],
+    },
+  };
+  const hiddenRes = resolveProductRecommendations(disabled, catalog);
+  assert.equal(hiddenRes.betterDeals.length, 0);
+  assert.equal(hiddenRes.similarProducts.length, 0);
+  assert.equal(hiddenRes.betterDealEnabled, false);
+  assert.equal(hiddenRes.similarProductsEnabled, false);
+
+  // 5. normalizeProducts preserves recommendations config safely across persistence
+  const normalized = normalizeProducts([withManual], INITIAL_HOODIES);
+  assert.deepEqual(normalized[0].recommendations, {
+    betterDealEnabled: true,
+    similarProductsEnabled: true,
+    betterDealProductIds: ['p-cheap-zip', 'p-oos'],
+    similarProductIds: ['p-extra', 'p-exp-hw'],
+  });
+});
+
+test('validateNewsletterEmail validates format, normalizes casing, and rejects duplicates', () => {
+  assert.deepEqual(validateNewsletterEmail('  Alex@Zorvique.PK '), {
+    ok: true,
+    email: 'alex@zorvique.pk',
+  });
+  assert.equal(validateNewsletterEmail('').ok, false);
+  assert.equal(validateNewsletterEmail('invalid-email').ok, false);
+  const dup = validateNewsletterEmail('alex@zorvique.pk', ['ALEX@zorvique.pk']);
+  assert.equal(dup.ok, false);
+});
+
+

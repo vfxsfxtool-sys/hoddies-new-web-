@@ -1,11 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { Ban, Check, CheckCircle2, Copy, MessageCircle, Truck, X } from 'lucide-react';
+import { Check, CheckCircle2, Copy, MessageCircle, Star, Tag, Truck, X } from 'lucide-react';
 import { DEFAULT_STORE_SETTINGS, PAKISTAN_CITIES } from '../lib/catalog';
 import {
   calculateCartTotals,
-  canCancelOrder,
+  formatMilestoneUnlockedMessage,
   formatPKR,
+  formatRewardShortLabel,
+  getThresholdDiscountOptions,
   validatePakistanCheckout,
+  validateProductReviewInput,
 } from '../lib/commerce';
 import {
   CartItem,
@@ -22,7 +25,6 @@ interface CheckoutModalProps {
   settings?: StoreSettings;
   onClose: () => void;
   onOrderPlaced: (order: OrderRecord, updatedProducts?: HoodieProduct[]) => void;
-  onOrderCancelled?: (updatedProducts?: HoodieProduct[]) => void;
 }
 
 const INITIAL_FORM: CheckoutFormInput = {
@@ -43,7 +45,6 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   settings = DEFAULT_STORE_SETTINGS,
   onClose,
   onOrderPlaced,
-  onOrderCancelled,
 }) => {
   const paymentAccountNumber = settings.paymentAccountNumber || '03084540977';
   const paymentAccountHolder = settings.paymentAccountHolder || 'MUHAMMAD IQBAL';
@@ -84,22 +85,30 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [confirmedOrder, setConfirmedOrder] = useState<OrderRecord | null>(null);
   const [copiedAccount, setCopiedAccount] = useState(false);
-  const [cancelConfirmOpen, setCancelConfirmOpen] = useState(false);
-  const [cancelReason, setCancelReason] = useState('');
-  const [cancelling, setCancelling] = useState(false);
-  const [cancelError, setCancelError] = useState<string | null>(null);
+
+  // Leave a Review modal state (on Order Confirmation)
+  const [reviewModalOpen, setReviewModalOpen] = useState(false);
+  const [reviewProductId, setReviewProductId] = useState('');
+  const [reviewRating, setReviewRating] = useState(5);
+  const [reviewCustomerName, setReviewCustomerName] = useState('');
+  const [reviewComment, setReviewComment] = useState('');
+  const [reviewSubmitting, setReviewSubmitting] = useState(false);
+  const [reviewError, setReviewError] = useState<string | null>(null);
+  const [reviewSubmittedMsg, setReviewSubmittedMsg] = useState<string | null>(null);
+  const [reviewedProductIds, setReviewedProductIds] = useState<string[]>([]);
 
   const activePromoMatched =
     settings.promoActive &&
     Boolean(settings.promoCode) &&
     (form.promoCode || '').trim().toUpperCase() === settings.promoCode.toUpperCase();
-  const discountPct = activePromoMatched ? settings.promoDiscountPct : 0;
+  const promoPct = activePromoMatched ? settings.promoDiscountPct : 0;
 
   const totals = calculateCartTotals(
     items,
     settings.freeShippingThresholdPkr,
     settings.standardShippingPkr,
-    discountPct
+    promoPct,
+    getThresholdDiscountOptions(settings)
   );
 
   useEffect(() => {
@@ -114,10 +123,15 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       setErrors({});
       setSubmitError(null);
       setCopiedAccount(false);
-      setCancelConfirmOpen(false);
-      setCancelReason('');
-      setCancelError(null);
-      setCancelling(false);
+      setReviewModalOpen(false);
+      setReviewProductId('');
+      setReviewRating(5);
+      setReviewCustomerName('');
+      setReviewComment('');
+      setReviewSubmitting(false);
+      setReviewError(null);
+      setReviewSubmittedMsg(null);
+      setReviewedProductIds([]);
     }
   }, [open]);
 
@@ -186,12 +200,51 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     }
   };
 
-  const handleConfirmCancellation = async () => {
-    if (!confirmedOrder || cancelling) return;
-    setCancelError(null);
-    setCancelling(true);
+  const uniqueConfirmedProducts = confirmedOrder
+    ? Array.from(
+        new Map(confirmedOrder.items.map((item) => [item.productId, item])).values()
+      )
+    : [];
+
+  const handleOpenReviewModal = () => {
+    if (!confirmedOrder) return;
+    const firstUnreviewed =
+      uniqueConfirmedProducts.find((item) => !reviewedProductIds.includes(item.productId)) ||
+      uniqueConfirmedProducts[0];
+    setReviewProductId(firstUnreviewed?.productId || '');
+    setReviewRating(5);
+    setReviewCustomerName(confirmedOrder.customer.fullName || '');
+    setReviewComment('');
+    setReviewError(null);
+    setReviewSubmittedMsg(null);
+    setReviewModalOpen(true);
+  };
+
+  const handleSubmitReview = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!confirmedOrder || reviewSubmitting) return;
+    setReviewError(null);
+
+    const validation = validateProductReviewInput({
+      rating: reviewRating,
+      comment: reviewComment,
+      customerName: reviewCustomerName,
+      productId: reviewProductId,
+    });
+    if (!validation.valid) {
+      const firstErr =
+        validation.errors.rating ||
+        validation.errors.productId ||
+        validation.errors.customerName ||
+        validation.errors.comment ||
+        'Please complete all required review fields.';
+      setReviewError(firstErr);
+      return;
+    }
+
+    setReviewSubmitting(true);
     try {
-      const res = await fetch('/api/orders/cancel', {
+      const res = await fetch('/api/reviews', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -199,22 +252,30 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           orderNumber: confirmedOrder.orderNumber,
           trackingToken: confirmedOrder.trackingToken,
           phone: confirmedOrder.customer?.phone,
-          reason: cancelReason.trim(),
+          productId: reviewProductId,
+          rating: reviewRating,
+          customerName: reviewCustomerName.trim(),
+          comment: reviewComment.trim(),
         }),
       });
       const data = await res.json();
       if (!res.ok) {
-        setCancelError(data.error || 'Could not cancel this order.');
+        setReviewError(data.error || 'Could not submit your review right now.');
         return;
       }
-      setConfirmedOrder(data.order);
-      setCancelConfirmOpen(false);
-      setCancelReason('');
-      onOrderCancelled?.(data.products);
+      const reviewedItem = uniqueConfirmedProducts.find(
+        (item) => item.productId === reviewProductId
+      );
+      setReviewedProductIds((prev) =>
+        prev.includes(reviewProductId) ? prev : [...prev, reviewProductId]
+      );
+      setReviewSubmittedMsg(
+        `Thank you! Your review for The ${reviewedItem?.productName || 'hoodie'} has been saved and will appear on the product page once approved.`
+      );
     } catch {
-      setCancelError('Network error while cancelling order. Please try again.');
+      setReviewError('Network error while submitting your review. Please try again.');
     } finally {
-      setCancelling(false);
+      setReviewSubmitting(false);
     }
   };
 
@@ -237,50 +298,28 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
         {confirmedOrder ? (
           <div className="p-8 md:p-12 max-w-2xl mx-auto text-center space-y-6">
-            <div
-              className={`w-14 h-14 rounded-full inline-flex items-center justify-center mx-auto ${
-                confirmedOrder.status === 'Cancelled'
-                  ? 'bg-[#3B1816] text-[#FCA5A5]'
-                  : 'bg-[#111111] text-[#F7F7F5]'
-              }`}
-            >
-              {confirmedOrder.status === 'Cancelled' ? (
-                <Ban className="w-7 h-7" />
-              ) : (
-                <CheckCircle2 className="w-7 h-7" />
-              )}
+            <div className="w-14 h-14 rounded-full inline-flex items-center justify-center mx-auto bg-[#111111] text-[#F7F7F5]">
+              <CheckCircle2 className="w-7 h-7" />
             </div>
             <div>
               <p className="font-mono text-[12px] uppercase tracking-wider text-[#6E6E68]">
-                {confirmedOrder.status === 'Cancelled' ? 'Order Cancelled' : 'Order Confirmed'} ·{' '}
-                {confirmedOrder.orderNumber}
+                Order Confirmed · {confirmedOrder.orderNumber}
               </p>
               <h2
                 id="checkout-heading"
                 className="font-display text-3xl font-bold text-[#111111] mt-2"
               >
-                {confirmedOrder.status === 'Cancelled'
-                  ? `Order ${confirmedOrder.orderNumber} Cancelled`
-                  : `Thank you, ${confirmedOrder.customer.fullName}`}
+                Thank you, {confirmedOrder.customer.fullName}
               </h2>
               <p className="text-[14px] text-[#52524E] mt-2">
-                {confirmedOrder.status === 'Cancelled' ? (
-                  <span>
-                    This order has been cancelled and reserved stock has been restored.
-                  </span>
-                ) : (
-                  <>
-                    Your ZORVIQUE order is queued for dispatch to{' '}
-                    <strong>{confirmedOrder.customer.city}</strong> via{' '}
-                    <strong>{confirmedOrder.customer.paymentMethod}</strong>.
-                  </>
-                )}
+                Your ZORVIQUE order is queued for dispatch to{' '}
+                <strong>{confirmedOrder.customer.city}</strong> via{' '}
+                <strong>{confirmedOrder.customer.paymentMethod}</strong>.
               </p>
             </div>
 
-            {confirmedOrder.status !== 'Cancelled' &&
-              (confirmedOrder.customer.paymentMethod === 'JazzCash' ||
-                confirmedOrder.customer.paymentMethod === 'Easypaisa') && (
+            {(confirmedOrder.customer.paymentMethod === 'JazzCash' ||
+              confirmedOrder.customer.paymentMethod === 'Easypaisa') && (
               <div className="bg-[#FFFFFF] rounded-2xl border border-[#111111]/15 p-5 text-left space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
@@ -330,55 +369,53 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   </span>
                 </div>
               ))}
-              <div className="flex justify-between text-[15px] font-semibold text-[#111111] pt-3 border-t border-[#E5E5DF]">
-                <span>Total Payable ({confirmedOrder.customer.paymentMethod})</span>
-                <span className="font-mono tabular-nums">
-                  {formatPKR(confirmedOrder.totalPkr)}
-                </span>
+              <div className="pt-3 border-t border-[#E5E5DF] space-y-1.5 text-[13px]">
+                <div className="flex justify-between text-[#52524E]">
+                  <span>Subtotal</span>
+                  <span className="font-mono tabular-nums">
+                    {formatPKR(confirmedOrder.subtotalPkr)}
+                  </span>
+                </div>
+                {confirmedOrder.discountPkr && confirmedOrder.discountPkr > 0 ? (
+                  <div className="flex justify-between text-[#2B6E44] font-medium">
+                    <span>
+                      {confirmedOrder.discountType === 'fixed'
+                        ? `Reward Discount (${confirmedOrder.rewardSnapshot?.discountTitle || 'OFF'})`
+                        : confirmedOrder.discountType === 'threshold'
+                          ? `Reward Discount${confirmedOrder.discountPct ? ` (${confirmedOrder.discountPct}% OFF)` : ''}`
+                          : confirmedOrder.promoCode
+                            ? `Promo (${confirmedOrder.promoCode})`
+                            : 'Discount'}
+                    </span>
+                    <span className="font-mono tabular-nums">
+                      −{formatPKR(confirmedOrder.discountPkr)}
+                    </span>
+                  </div>
+                ) : null}
+                <div className="flex justify-between text-[#52524E]">
+                  <span>Shipping</span>
+                  <span className="font-mono tabular-nums">
+                    {confirmedOrder.shippingPkr === 0
+                      ? 'FREE'
+                      : formatPKR(confirmedOrder.shippingPkr)}
+                  </span>
+                </div>
+                <div className="flex justify-between text-[15px] font-semibold text-[#111111] pt-2 border-t border-[#E5E5DF]">
+                  <span>Total Payable ({confirmedOrder.customer.paymentMethod})</span>
+                  <span className="font-mono tabular-nums">
+                    {formatPKR(confirmedOrder.totalPkr)}
+                  </span>
+                </div>
               </div>
             </div>
 
-            {cancelConfirmOpen && canCancelOrder(confirmedOrder.status) && (
-              <div className="bg-[#FDF2EF] border border-[#E84A27]/40 rounded-2xl p-5 text-left space-y-3">
-                <p className="text-[14px] font-semibold text-[#111111]">
-                  Cancel Order {confirmedOrder.orderNumber}?
-                </p>
-                <p className="text-[12px] text-[#52524E]">
-                  Your reserved hoodie stock will be released immediately. This cannot be undone.
-                </p>
-                {cancelError && (
-                  <p role="alert" className="text-[12px] text-[#9E2B12] font-medium">
-                    {cancelError}
-                  </p>
-                )}
-                <input
-                  type="text"
-                  value={cancelReason}
-                  onChange={(e) => setCancelReason(e.target.value)}
-                  placeholder="Optional reason (e.g. ordered wrong size)"
-                  className="w-full px-3.5 py-2 text-[13px] bg-[#FFFFFF] border border-[#DCDCD5] rounded-xl text-[#111111] focus:outline-none focus:border-[#111111]"
-                />
-                <div className="flex flex-wrap items-center justify-end gap-2">
-                  <button
-                    type="button"
-                    disabled={cancelling}
-                    onClick={() => {
-                      setCancelConfirmOpen(false);
-                      setCancelError(null);
-                    }}
-                    className="px-4 py-2 text-[12px] font-medium text-[#111111] bg-[#FFFFFF] border border-[#DCDCD5] rounded-full hover:bg-[#EFEFEA]"
-                  >
-                    Keep Order
-                  </button>
-                  <button
-                    type="button"
-                    disabled={cancelling}
-                    onClick={() => void handleConfirmCancellation()}
-                    className="px-5 py-2 text-[12px] font-semibold text-[#FFFFFF] bg-[#9E2B12] rounded-full hover:bg-[#7D210E] disabled:opacity-60"
-                  >
-                    {cancelling ? 'Cancelling...' : 'Confirm Cancellation'}
-                  </button>
-                </div>
+            {reviewSubmittedMsg && !reviewModalOpen && (
+              <div
+                role="status"
+                className="p-4 rounded-2xl bg-[#EEF7F1] border border-[#2B6E44]/30 text-[13px] text-[#2B6E44] font-medium text-left flex items-center gap-2.5"
+              >
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>{reviewSubmittedMsg}</span>
               </div>
             )}
 
@@ -386,19 +423,18 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="px-7 py-3 text-[13px] font-semibold bg-[#111111] text-[#F7F7F5] rounded-full hover:bg-[#2A2A27]"
+                className="px-7 py-3 text-[13px] font-semibold bg-[#111111] text-[#F7F7F5] rounded-full hover:bg-[#2A2A27] transition-colors"
               >
                 Continue Shopping
               </button>
-              {canCancelOrder(confirmedOrder.status) && !cancelConfirmOpen && (
-                <button
-                  type="button"
-                  onClick={() => setCancelConfirmOpen(true)}
-                  className="px-6 py-3 text-[13px] font-semibold text-[#9E2B12] bg-[#FFFFFF] border border-[#E84A27]/40 rounded-full hover:bg-[#FDF2EF] transition-colors"
-                >
-                  Cancel Order
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={handleOpenReviewModal}
+                className="inline-flex items-center gap-2 px-6 py-3 text-[13px] font-semibold text-[#111111] bg-[#FFFFFF] border border-[#111111] rounded-full hover:bg-[#EFEFEA] transition-colors"
+              >
+                <Star className="w-4 h-4 text-[#FF7300] fill-[#FF7300]" />
+                <span>Leave a Review</span>
+              </button>
             </div>
           </div>
         ) : (
@@ -406,7 +442,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             {/* Left Form */}
             <form onSubmit={handleSubmit} noValidate className="lg:col-span-7 p-6 md:p-8 space-y-5">
               <div>
-                <h2 id="checkout-heading" className="font-display text-2xl font-bold text-[#111111]">
+                <h2
+                  id="checkout-heading"
+                  className="font-display text-2xl font-bold text-[#111111] pr-12 lg:pr-0"
+                >
                   Pakistan Express Checkout
                 </h2>
                 <p className="text-[13px] text-[#6E6E68] mt-1">
@@ -636,7 +675,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 <div className="divide-y divide-[#DCDCD5] max-h-[280px] overflow-y-auto">
                   {items.map((item) => (
                     <div key={item.key} className="py-3.5 flex justify-between gap-3 text-[13px]">
-                      <div>
+                      <div className="min-w-0">
                         <p className="font-medium text-[#111111]">
                           The {item.productName} × {item.quantity}
                         </p>
@@ -644,7 +683,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                           {item.colorName} · Size {item.size}
                         </p>
                       </div>
-                      <span className="font-mono tabular-nums text-[#111111] shrink-0">
+                      <span className="font-mono tabular-nums text-[#111111] whitespace-nowrap shrink-0">
                         {formatPKR(item.pricePkr * item.quantity)}
                       </span>
                     </div>
@@ -653,6 +692,75 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               </div>
 
               <div className="pt-5 border-t border-[#DCDCD5] space-y-3 text-[13px]">
+                {/* Independent Free Shipping & Multi-Tier Cart Rewards Summary */}
+                <div className="p-3.5 rounded-2xl bg-[#FFFFFF] border border-[#DCDCD5] space-y-2.5">
+                  <p className="text-[11px] text-[#3D3D38]">
+                    {totals.rewards.freeShippingUnlocked ? (
+                      <span className="font-medium text-[#111111]">
+                        Free Nationwide Delivery unlocked
+                        {totals.rewards.freeShippingTargetPkr > 0
+                          ? ` (orders over ${formatPKR(totals.rewards.freeShippingTargetPkr)}).`
+                          : '.'}
+                      </span>
+                    ) : totals.rewards.freeShippingTargetPkr > 0 ? (
+                      <span>
+                        Add{' '}
+                        <strong className="font-mono tabular-nums text-[#111111]">
+                          {formatPKR(totals.freeShippingRemainingPkr)}
+                        </strong>{' '}
+                        more for Free Shipping.
+                      </span>
+                    ) : (
+                      <span>Standard Nationwide Delivery applies ({formatPKR(settings.standardShippingPkr)}).</span>
+                    )}
+                  </p>
+
+                  {totals.thresholdDiscountEnabled && (
+                    <div
+                      data-testid="checkout-threshold-discount-progress"
+                      className="pt-2 border-t border-[#E5E5DF]"
+                    >
+                      <p className="text-[11px] text-[#3D3D38] flex items-center gap-1.5">
+                        <Tag className="w-3.5 h-3.5 text-[#E84A27] shrink-0" />
+                        {totals.thresholdDiscountApplied && totals.rewards.highestDiscountMilestone ? (
+                          <span className="font-medium text-[#2B6E44]">
+                            {formatMilestoneUnlockedMessage(totals.rewards.highestDiscountMilestone)}
+                          </span>
+                        ) : totals.discountType === 'promo' && totals.thresholdDiscountPkr > 0 ? (
+                          <span className="font-medium text-[#2B6E44]">
+                            Promo ({settings.promoCode}) applied instead of {totals.rewards.discountTitle || `${totals.thresholdDiscountPct}% OFF`} reward (highest discount wins).
+                          </span>
+                        ) : totals.rewards.nextMilestone &&
+                          totals.rewards.nextMilestone.rewardType !== 'free_shipping' ? (
+                          <span>
+                            Spend{' '}
+                            <strong className="font-mono tabular-nums text-[#111111]">
+                              {formatPKR(totals.rewards.nextRemainingPkr)}
+                            </strong>{' '}
+                            more to unlock{' '}
+                            <strong className="font-mono text-[#E84A27]">
+                              {formatRewardShortLabel(totals.rewards.nextMilestone)}
+                            </strong>
+                            .
+                          </span>
+                        ) : (
+                          <span>
+                            Spend{' '}
+                            <strong className="font-mono tabular-nums text-[#111111]">
+                              {formatPKR(totals.thresholdDiscountRemainingPkr)}
+                            </strong>{' '}
+                            more to unlock{' '}
+                            <strong className="font-mono text-[#E84A27]">
+                              {totals.thresholdDiscountPct}% OFF
+                            </strong>
+                            .
+                          </span>
+                        )}
+                      </p>
+                    </div>
+                  )}
+                </div>
+
                 {settings.promoActive && (
                   <div>
                     <label
@@ -669,35 +777,51 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                       placeholder={`Try ${settings.promoCode} (${settings.promoDiscountPct}% off)`}
                       className="w-full px-3 py-2 text-[12px] font-mono uppercase bg-[#FFFFFF] border border-[#DCDCD5] rounded-xl text-[#111111] focus:outline-none focus:border-[#111111]"
                     />
-                    {activePromoMatched && (
+                    {activePromoMatched && totals.discountType === 'promo' && (
                       <p className="text-[11px] text-[#2B6E44] mt-1 font-medium">
                         {settings.promoCode} applied ({settings.promoDiscountPct}% off)
                       </p>
                     )}
+                    {activePromoMatched &&
+                      (totals.discountType === 'threshold' || totals.discountType === 'fixed') && (
+                        <p className="text-[11px] text-[#6E6E68] mt-1">
+                          {totals.discountTitle || `${totals.discountPct}%`} automatic cart reward gives a higher saving; promo codes do not stack.
+                        </p>
+                      )}
                   </div>
                 )}
                 <div className="space-y-2">
-                  <div className="flex justify-between text-[#52524E]">
+                  <div className="flex justify-between gap-3 text-[#52524E]">
                     <span>Subtotal</span>
-                    <span className="font-mono tabular-nums">{formatPKR(totals.subtotalPkr)}</span>
+                    <span className="font-mono tabular-nums whitespace-nowrap shrink-0">
+                      {formatPKR(totals.subtotalPkr)}
+                    </span>
                   </div>
                   {totals.discountPkr > 0 && (
-                    <div className="flex justify-between text-[#2B6E44] font-medium">
-                      <span>Promo ({settings.promoCode})</span>
-                      <span className="font-mono tabular-nums">
+                    <div className="flex justify-between gap-3 text-[#2B6E44] font-medium">
+                      <span className="min-w-0">
+                        {totals.discountType === 'fixed'
+                          ? `Cart Reward (${totals.discountTitle || 'Discount'})`
+                          : totals.discountType === 'threshold'
+                            ? `Cart Reward (${totals.discountPct}% OFF)`
+                            : `Promo (${settings.promoCode})`}
+                      </span>
+                      <span className="font-mono tabular-nums whitespace-nowrap shrink-0">
                         −{formatPKR(totals.discountPkr)}
                       </span>
                     </div>
                   )}
-                  <div className="flex justify-between text-[#52524E]">
+                  <div className="flex justify-between gap-3 text-[#52524E]">
                     <span>Shipping</span>
-                    <span className="font-mono tabular-nums">
+                    <span className="font-mono tabular-nums whitespace-nowrap shrink-0">
                       {totals.shippingPkr === 0 ? 'FREE' : formatPKR(totals.shippingPkr)}
                     </span>
                   </div>
-                  <div className="flex justify-between text-[16px] font-bold text-[#111111] pt-2 border-t border-[#DCDCD5]">
+                  <div className="flex justify-between gap-3 text-[16px] font-bold text-[#111111] pt-2 border-t border-[#DCDCD5]">
                     <span>Total</span>
-                    <span className="font-mono tabular-nums">{formatPKR(totals.totalPkr)}</span>
+                    <span className="font-mono tabular-nums whitespace-nowrap shrink-0">
+                      {formatPKR(totals.totalPkr)}
+                    </span>
                   </div>
                 </div>
                 <p className="flex items-center gap-1.5 text-[11px] text-[#6E6E68] pt-2">
@@ -706,6 +830,201 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 </p>
               </div>
             </aside>
+          </div>
+        )}
+
+        {/* Leave a Review Modal Overlay */}
+        {confirmedOrder && reviewModalOpen && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="leave-review-heading"
+            className="fixed inset-0 z-[60] flex items-center justify-center bg-black/55 backdrop-blur-xs p-4 overflow-y-auto"
+          >
+            <div className="relative w-full max-w-lg bg-[#FFFFFF] rounded-3xl border border-[#DCDCD5] shadow-2xl p-6 md:p-8 my-auto space-y-5">
+              <button
+                type="button"
+                onClick={() => setReviewModalOpen(false)}
+                aria-label="Close review form"
+                className="absolute top-4 right-4 w-8 h-8 rounded-full bg-[#F7F7F5] border border-[#DCDCD5] text-[#111111] inline-flex items-center justify-center hover:bg-[#EFEFEA]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+
+              <div>
+                <p className="font-mono text-[11px] uppercase tracking-wider text-[#6E6E68]">
+                  Verified Order · {confirmedOrder.orderNumber}
+                </p>
+                <h3
+                  id="leave-review-heading"
+                  className="font-display text-2xl font-bold text-[#111111] mt-1"
+                >
+                  Leave a Review
+                </h3>
+                <p className="text-[13px] text-[#52524E] mt-1">
+                  Share how your ZORVIQUE purchase looks and fits.
+                </p>
+              </div>
+
+              {reviewSubmittedMsg ? (
+                <div className="space-y-4">
+                  <div
+                    role="status"
+                    className="p-4 rounded-2xl bg-[#EEF7F1] border border-[#2B6E44]/30 text-[13px] text-[#2B6E44] font-medium flex items-start gap-2.5"
+                  >
+                    <CheckCircle2 className="w-5 h-5 shrink-0 mt-0.5" />
+                    <span>{reviewSubmittedMsg}</span>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    {uniqueConfirmedProducts.some(
+                      (p) => !reviewedProductIds.includes(p.productId)
+                    ) && (
+                      <button
+                        type="button"
+                        onClick={handleOpenReviewModal}
+                        className="px-5 py-2.5 text-[12px] font-semibold text-[#111111] bg-[#F7F7F5] border border-[#DCDCD5] rounded-full hover:bg-[#EFEFEA]"
+                      >
+                        Review Another Item
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setReviewModalOpen(false)}
+                      className="px-6 py-2.5 text-[12px] font-semibold bg-[#111111] text-[#F7F7F5] rounded-full hover:bg-[#2A2A27]"
+                    >
+                      Done
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <form onSubmit={handleSubmitReview} noValidate className="space-y-4">
+                  {reviewError && (
+                    <div
+                      role="alert"
+                      className="p-3 rounded-xl bg-[#FDF2EF] border border-[#E84A27]/40 text-[12px] text-[#9E2B12] font-medium"
+                    >
+                      {reviewError}
+                    </div>
+                  )}
+
+                  {uniqueConfirmedProducts.length > 1 ? (
+                    <div>
+                      <label
+                        htmlFor="rev-product"
+                        className="block text-[12px] font-medium text-[#3D3D38] mb-1"
+                      >
+                        Purchased Hoodie
+                      </label>
+                      <select
+                        id="rev-product"
+                        value={reviewProductId}
+                        onChange={(e) => setReviewProductId(e.target.value)}
+                        className="w-full px-3.5 py-2.5 text-[13px] bg-[#F7F7F5] border border-[#DCDCD5] rounded-xl text-[#111111] focus:outline-none focus:border-[#111111]"
+                      >
+                        {uniqueConfirmedProducts.map((item) => (
+                          <option key={item.productId} value={item.productId}>
+                            The {item.productName} ({item.colorName}, Size {item.size})
+                            {reviewedProductIds.includes(item.productId) ? ' — Submitted' : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ) : uniqueConfirmedProducts[0] ? (
+                    <div className="px-3.5 py-2.5 rounded-xl bg-[#F7F7F5] border border-[#E5E5DF] text-[12px] text-[#3D3D38]">
+                      Product:{' '}
+                      <strong className="text-[#111111]">
+                        The {uniqueConfirmedProducts[0].productName}
+                      </strong>{' '}
+                      ({uniqueConfirmedProducts[0].colorName}, Size{' '}
+                      {uniqueConfirmedProducts[0].size})
+                    </div>
+                  ) : null}
+
+                  <div>
+                    <span className="block text-[12px] font-medium text-[#3D3D38] mb-1.5">
+                      Overall Rating
+                    </span>
+                    <div className="flex items-center gap-2">
+                      {[1, 2, 3, 4, 5].map((star) => {
+                        const active = star <= reviewRating;
+                        return (
+                          <button
+                            key={star}
+                            type="button"
+                            onClick={() => setReviewRating(star)}
+                            aria-label={`Rate ${star} ${star === 1 ? 'star' : 'stars'}`}
+                            aria-pressed={active}
+                            className={`w-10 h-10 rounded-xl border inline-flex items-center justify-center transition-colors ${
+                              active
+                                ? 'bg-[#FFF5EB] border-[#FF7300] text-[#FF7300]'
+                                : 'bg-[#F7F7F5] border-[#DCDCD5] text-[#8E8E87] hover:border-[#111111]'
+                            }`}
+                          >
+                            <Star className={`w-5 h-5 ${active ? 'fill-current' : ''}`} />
+                          </button>
+                        );
+                      })}
+                      <span className="ml-2 font-mono text-[12px] text-[#52524E]">
+                        {reviewRating}/5
+                      </span>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="rev-name"
+                      className="block text-[12px] font-medium text-[#3D3D38] mb-1"
+                    >
+                      Your Name (Optional)
+                    </label>
+                    <input
+                      id="rev-name"
+                      type="text"
+                      value={reviewCustomerName}
+                      onChange={(e) => setReviewCustomerName(e.target.value)}
+                      placeholder="Your name on the storefront"
+                      className="w-full px-3.5 py-2.5 text-[13px] bg-[#F7F7F5] border border-[#DCDCD5] rounded-xl text-[#111111] focus:outline-none focus:border-[#111111]"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="rev-comment"
+                      className="block text-[12px] font-medium text-[#3D3D38] mb-1"
+                    >
+                      Written Review
+                    </label>
+                    <textarea
+                      id="rev-comment"
+                      rows={3}
+                      required
+                      value={reviewComment}
+                      onChange={(e) => setReviewComment(e.target.value)}
+                      placeholder="How is the fleece weight, sizing, and stitching?"
+                      className="w-full px-3.5 py-2.5 text-[13px] bg-[#F7F7F5] border border-[#DCDCD5] rounded-xl text-[#111111] focus:outline-none focus:border-[#111111]"
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={reviewSubmitting}
+                      onClick={() => setReviewModalOpen(false)}
+                      className="px-4 py-2 text-[12px] font-medium text-[#111111] bg-[#F7F7F5] border border-[#DCDCD5] rounded-full hover:bg-[#EFEFEA]"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={reviewSubmitting}
+                      className="px-6 py-2.5 text-[12px] font-semibold bg-[#111111] text-[#F7F7F5] rounded-full hover:bg-[#2A2A27] disabled:opacity-60 transition-colors"
+                    >
+                      {reviewSubmitting ? 'Submitting...' : 'Submit Review'}
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
           </div>
         )}
       </div>

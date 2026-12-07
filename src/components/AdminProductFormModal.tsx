@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDown,
   ArrowLeft,
@@ -8,6 +8,8 @@ import {
   ImagePlus,
   Palette,
   Plus,
+  Search,
+  Sparkles,
   Star,
   Trash2,
   Video,
@@ -21,9 +23,14 @@ import {
   dedupeMediaUrls,
   dedupeSizes,
   formatPKR,
+  getPrimaryProductImage,
   getSizeInventoryStatus,
+  getTotalProductStock,
   hasVariantSizeInventory,
   normalizeSizeLabel,
+  parseProductWeightFields,
+  sanitizeProductRecommendationsConfig,
+  WEIGHT_UNITS,
 } from '../lib/commerce';
 import {
   HeroCollection,
@@ -32,10 +39,19 @@ import {
   HoodieSize,
   HoodieVariant,
   VariantSizeInventory,
+  WeightUnit,
 } from '../lib/types';
 import { SafeImage } from './SafeImage';
 
 const CATEGORIES: HoodieCategory[] = ['Heavyweight', 'Oversized', 'Zip-Up', 'Essential'];
+const FABRIC_PRESETS = [
+  '100% Cotton',
+  'Fleece',
+  'French Terry',
+  'Cotton Polyester Blend',
+  '100% Polyester',
+  'Ribbed Cotton',
+];
 const IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
 const VIDEO_MIME_TYPES = new Set(['video/mp4', 'video/webm', 'video/quicktime']);
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
@@ -62,6 +78,7 @@ interface EditableVariant {
 interface AdminProductFormModalProps {
   open: boolean;
   editingProduct: HoodieProduct | null;
+  allProducts?: HoodieProduct[];
   collections: HeroCollection[];
   lowStockThreshold?: number;
   onClose: () => void;
@@ -115,6 +132,7 @@ function moveItem<T>(arr: T[], fromIdx: number, toIdx: number): T[] {
 export const AdminProductFormModal: React.FC<AdminProductFormModalProps> = ({
   open,
   editingProduct,
+  allProducts = [],
   collections,
   lowStockThreshold = 5,
   onClose,
@@ -127,7 +145,9 @@ export const AdminProductFormModal: React.FC<AdminProductFormModalProps> = ({
   const [formCollectionId, setFormCollectionId] = useState(
     collections[0]?.id || 'col-daily-wear'
   );
-  const [formGsm, setFormGsm] = useState('480');
+  const [formWeightValue, setFormWeightValue] = useState('480');
+  const [formWeightUnit, setFormWeightUnit] = useState<WeightUnit>('GSM');
+  const [formFabric, setFormFabric] = useState('100% Cotton');
   const [formPrice, setFormPrice] = useState('9800');
   const [formCompareAtPrice, setFormCompareAtPrice] = useState('');
   const [formSizes, setFormSizes] = useState<HoodieSize[]>([...DEFAULT_CONFIGURABLE_SIZES]);
@@ -138,6 +158,12 @@ export const AdminProductFormModal: React.FC<AdminProductFormModalProps> = ({
   const [formFeaturedHero, setFormFeaturedHero] = useState(false);
   const [formNewArrival, setFormNewArrival] = useState(true);
   const [formBestSeller, setFormBestSeller] = useState(false);
+
+  const [recBetterDealEnabled, setRecBetterDealEnabled] = useState(true);
+  const [recSimilarEnabled, setRecSimilarEnabled] = useState(true);
+  const [recBetterDealIds, setRecBetterDealIds] = useState<string[]>([]);
+  const [recSimilarIds, setRecSimilarIds] = useState<string[]>([]);
+  const [recSearchQuery, setRecSearchQuery] = useState('');
 
   const [productImages, setProductImages] = useState<string[]>([]);
   const [primaryImageUrl, setPrimaryImageUrl] = useState('');
@@ -163,6 +189,7 @@ export const AdminProductFormModal: React.FC<AdminProductFormModalProps> = ({
     setManualImageUrl('');
     setManualVideoUrl('');
     setCustomSizeInput('');
+    setRecSearchQuery('');
 
     if (editingProduct) {
       setFormName(editingProduct.name);
@@ -170,7 +197,12 @@ export const AdminProductFormModal: React.FC<AdminProductFormModalProps> = ({
       setFormCollectionId(
         editingProduct.collectionId || collections[0]?.id || 'col-daily-wear'
       );
-      setFormGsm(String(editingProduct.gsm));
+      const parsedWeight = parseProductWeightFields(editingProduct);
+      setFormWeightValue(parsedWeight.weightValue);
+      setFormWeightUnit(parsedWeight.weightUnit);
+      setFormFabric(
+        (editingProduct.fabricComposition || editingProduct.specs?.cotton || '').trim()
+      );
       setFormPrice(String(editingProduct.pricePkr));
       setFormCompareAtPrice(
         editingProduct.compareAtPkr ? String(editingProduct.compareAtPkr) : ''
@@ -245,6 +277,21 @@ export const AdminProductFormModal: React.FC<AdminProductFormModalProps> = ({
                     };
               });
 
+              const explicitVariantImgs = Array.isArray(v.images) ? dedupeMediaUrls(v.images) : [];
+              const prodLead = initialProdImages[0] || '';
+              const mergedVarImgs = dedupeMediaUrls([
+                ...(v.imageUrl &&
+                (!prodLead || v.imageUrl !== prodLead || explicitVariantImgs.includes(v.imageUrl))
+                  ? [v.imageUrl]
+                  : []),
+                ...explicitVariantImgs,
+              ]);
+              const isAutoFallbackCopy =
+                mergedVarImgs.length === 1 &&
+                initialProdImages.length > 1 &&
+                Boolean(prodLead) &&
+                mergedVarImgs[0] === prodLead;
+
               return {
                 id: v.id,
                 colorName: v.colorName,
@@ -252,10 +299,7 @@ export const AdminProductFormModal: React.FC<AdminProductFormModalProps> = ({
                 sku: v.sku || '',
                 pricePkr: v.pricePkr ? String(v.pricePkr) : '',
                 compareAtPkr: v.compareAtPkr ? String(v.compareAtPkr) : '',
-                images: dedupeMediaUrls([
-                  v.imageUrl,
-                  ...(Array.isArray(v.images) ? v.images : []),
-                ]),
+                images: isAutoFallbackCopy ? [] : mergedVarImgs,
                 videoUrl: v.videoUrl || '',
                 sizeRows: rows,
               };
@@ -265,13 +309,23 @@ export const AdminProductFormModal: React.FC<AdminProductFormModalProps> = ({
       setDefaultVariantId(
         editingProduct.defaultVariantId || mappedVariants[0]?.id || ''
       );
+      const sanitizedRec = sanitizeProductRecommendationsConfig(
+        editingProduct.recommendations,
+        editingProduct.id
+      );
+      setRecBetterDealEnabled(sanitizedRec.betterDealEnabled !== false);
+      setRecSimilarEnabled(sanitizedRec.similarProductsEnabled !== false);
+      setRecBetterDealIds(sanitizedRec.betterDealProductIds || []);
+      setRecSimilarIds(sanitizedRec.similarProductIds || []);
     } else {
       const initialSizes = [...DEFAULT_CONFIGURABLE_SIZES];
       const initialVariant = createEmptyVariant(0, initialSizes);
       setFormName('');
       setFormCategory('Heavyweight');
       setFormCollectionId(collections[0]?.id || 'col-daily-wear');
-      setFormGsm('480');
+      setFormWeightValue('480');
+      setFormWeightUnit('GSM');
+      setFormFabric('100% Cotton');
       setFormPrice('9800');
       setFormCompareAtPrice('');
       setFormSizes(initialSizes);
@@ -286,8 +340,42 @@ export const AdminProductFormModal: React.FC<AdminProductFormModalProps> = ({
       setProductVideos([]);
       setVariants([initialVariant]);
       setDefaultVariantId(initialVariant.id);
+      setRecBetterDealEnabled(true);
+      setRecSimilarEnabled(true);
+      setRecBetterDealIds([]);
+      setRecSimilarIds([]);
     }
   }, [open, editingProduct, collections]);
+
+  const candidateCatalogProducts = useMemo(
+    () =>
+      allProducts.filter((p) => p && (!editingProduct || p.id !== editingProduct.id)),
+    [allProducts, editingProduct]
+  );
+
+  const candidateById = useMemo(
+    () => new Map(candidateCatalogProducts.map((p) => [p.id, p])),
+    [candidateCatalogProducts]
+  );
+
+  const filteredRecommendationResults = useMemo(() => {
+    const q = recSearchQuery.trim().toLowerCase();
+    if (!q) return candidateCatalogProducts.slice(0, 8);
+    return candidateCatalogProducts
+      .filter((p) => {
+        if (p.name.toLowerCase().includes(q)) return true;
+        if (p.slug.toLowerCase().includes(q)) return true;
+        if (p.category.toLowerCase().includes(q)) return true;
+        return p.variants.some(
+          (v) =>
+            (v.sku || '').toLowerCase().includes(q) ||
+            (v.colorName || '').toLowerCase().includes(q) ||
+            (Array.isArray(v.sizeInventory) &&
+              v.sizeInventory.some((s) => (s.sku || '').toLowerCase().includes(q)))
+        );
+      })
+      .slice(0, 12);
+  }, [candidateCatalogProducts, recSearchQuery]);
 
   if (!open) return null;
 
@@ -468,6 +556,14 @@ export const AdminProductFormModal: React.FC<AdminProductFormModalProps> = ({
       setError('Compare-at price must be higher than the selling price (or leave blank).');
       return;
     }
+    const trimmedWeight = formWeightValue.trim();
+    if (trimmedWeight !== '') {
+      const parsedWeightNum = Number(trimmedWeight);
+      if (!Number.isFinite(parsedWeightNum) || parsedWeightNum < 0) {
+        setError('Product weight must be 0 or greater (or leave blank).');
+        return;
+      }
+    }
     if (variants.length === 0) {
       setError('Add at least one color variant.');
       return;
@@ -532,7 +628,7 @@ export const AdminProductFormModal: React.FC<AdminProductFormModalProps> = ({
           ? v.swatchHex.trim()
           : '#EDEBE4',
         imageUrl: lead,
-        ...(imgs.length > 0 ? { images: imgs } : { images: [lead] }),
+        images: imgs,
         ...(v.videoUrl.trim() ? { videoUrl: v.videoUrl.trim() } : {}),
         ...(v.sku.trim() ? { sku: v.sku.trim().toUpperCase() } : {}),
         sizeInventory,
@@ -554,6 +650,23 @@ export const AdminProductFormModal: React.FC<AdminProductFormModalProps> = ({
         : cleanedProductImages[0] || preparedVariants[0]?.imageUrl || fallbackImg;
 
     const cleanedVideos = dedupeMediaUrls(productVideos);
+    const cleanedFabric = formFabric.trim();
+    const hasWeightValue = trimmedWeight !== '' && Number(trimmedWeight) > 0;
+    const rawWeightNum = hasWeightValue ? Number(trimmedWeight) : null;
+    const normalizedWeightVal =
+      rawWeightNum !== null
+        ? formWeightUnit === 'kg'
+          ? Number(rawWeightNum.toFixed(3))
+          : Math.round(rawWeightNum * 100) / 100
+        : null;
+    const computedGsm =
+      normalizedWeightVal !== null
+        ? formWeightUnit === 'kg'
+          ? Math.round(normalizedWeightVal * 1000)
+          : Math.round(normalizedWeightVal)
+        : 0;
+    const formattedWeightStr =
+      normalizedWeightVal !== null ? `${normalizedWeightVal} ${formWeightUnit}` : '';
 
     const payload: Partial<HoodieProduct> = {
       name: formName.trim(),
@@ -561,7 +674,15 @@ export const AdminProductFormModal: React.FC<AdminProductFormModalProps> = ({
       collectionId: formCollectionId,
       pricePkr: sellingNum,
       ...(compareAtNum > sellingNum ? { compareAtPkr: compareAtNum } : { compareAtPkr: undefined }),
-      gsm: Math.round(Number(formGsm)) || 480,
+      gsm: computedGsm,
+      weightValue: normalizedWeightVal,
+      weightUnit: formWeightUnit,
+      fabricComposition: cleanedFabric,
+      specs: {
+        weight: formattedWeightStr,
+        cotton: cleanedFabric,
+        shrinkage: editingProduct?.specs?.shrinkage || 'Pre-shrunk',
+      },
       stock: totalVariantStock,
       sizes: dedupeSizes(
         preparedVariants.flatMap((v) => v.sizeInventory?.map((s) => s.size) || formSizes)
@@ -572,7 +693,9 @@ export const AdminProductFormModal: React.FC<AdminProductFormModalProps> = ({
       isBestSeller: formBestSeller,
       shortDescription:
         formDesc.trim() ||
-        `A ${Number(formGsm) || 480} GSM heavyweight hoodie knitted in Faisalabad.`,
+        (formattedWeightStr
+          ? `A ${formattedWeightStr} heavyweight hoodie knitted in Faisalabad.`
+          : 'A heavyweight studio hoodie knitted in Faisalabad.'),
       ...(formEditorialNote.trim() ? { editorialNote: formEditorialNote.trim() } : {}),
       variants: preparedVariants,
       defaultVariantId:
@@ -583,6 +706,15 @@ export const AdminProductFormModal: React.FC<AdminProductFormModalProps> = ({
       primaryImageUrl: cleanedPrimary,
       videos: cleanedVideos,
       videoUrl: cleanedVideos[0] || '',
+      recommendations: sanitizeProductRecommendationsConfig(
+        {
+          betterDealEnabled: recBetterDealEnabled,
+          similarProductsEnabled: recSimilarEnabled,
+          betterDealProductIds: recBetterDealIds,
+          similarProductIds: recSimilarIds,
+        },
+        editingProduct?.id
+      ),
     };
 
     setSaving(true);
@@ -719,7 +851,7 @@ export const AdminProductFormModal: React.FC<AdminProductFormModalProps> = ({
         </div>
       </div>
 
-      {/* Pricing, GSM & Sizes */}
+      {/* Pricing, Weight/Unit, Fabric & Stock */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div>
           <label htmlFor="adm-price" className="block text-[12px] font-medium text-[#D4D4CE] mb-1">
@@ -752,18 +884,34 @@ export const AdminProductFormModal: React.FC<AdminProductFormModalProps> = ({
           />
         </div>
         <div>
-          <label htmlFor="adm-gsm" className="block text-[12px] font-medium text-[#D4D4CE] mb-1">
-            Fleece GSM
+          <label htmlFor="adm-weight-val" className="block text-[12px] font-medium text-[#D4D4CE] mb-1">
+            Weight &amp; Measurement Unit (Optional)
           </label>
-          <input
-            id="adm-gsm"
-            type="number"
-            min={250}
-            max={700}
-            value={formGsm}
-            onChange={(e) => setFormGsm(e.target.value)}
-            className="w-full px-3.5 py-2.5 text-[13px] font-mono bg-[#1C1C1A] border border-[#2D2D2A] rounded-xl text-[#FFFFFF] focus:outline-none focus:border-[#FF7300]"
-          />
+          <div className="flex items-stretch gap-2">
+            <input
+              id="adm-weight-val"
+              type="number"
+              min={0}
+              step="any"
+              value={formWeightValue}
+              onChange={(e) => setFormWeightValue(e.target.value)}
+              placeholder="Optional"
+              className="w-full min-w-0 flex-1 px-3 py-2.5 text-[13px] font-mono bg-[#1C1C1A] border border-[#2D2D2A] rounded-xl text-[#FFFFFF] placeholder:text-[#6E6E68] focus:outline-none focus:border-[#FF7300]"
+            />
+            <select
+              id="adm-weight-unit"
+              aria-label="Weight measurement unit"
+              value={formWeightUnit}
+              onChange={(e) => setFormWeightUnit(e.target.value as WeightUnit)}
+              className="px-2.5 py-2.5 text-[12px] font-mono bg-[#1C1C1A] border border-[#2D2D2A] rounded-xl text-[#FFFFFF] focus:outline-none focus:border-[#FF7300] shrink-0"
+            >
+              {WEIGHT_UNITS.map((unit) => (
+                <option key={unit} value={unit}>
+                  {unit === 'g' ? 'g (Grams)' : unit === 'kg' ? 'kg' : 'GSM'}
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
         <div>
           <span className="block text-[12px] font-medium text-[#D4D4CE] mb-1">
@@ -772,6 +920,62 @@ export const AdminProductFormModal: React.FC<AdminProductFormModalProps> = ({
           <div className="px-3.5 py-2.5 text-[13px] font-mono bg-[#181816] border border-[#2D2D2A] rounded-xl text-[#FF9D4D]">
             {totalVariantStock} units across {variants.length} color{variants.length === 1 ? '' : 's'}
           </div>
+        </div>
+      </div>
+
+      {/* Fabric Composition (Presets + Custom Input) */}
+      <div className="p-4 rounded-xl bg-[#181816] border border-[#2D2D2A] space-y-2.5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <label htmlFor="adm-fabric" className="block text-[12px] font-semibold text-[#F5F5F2]">
+              Fabric Composition (Optional)
+            </label>
+            <p className="text-[11px] text-[#8E8E87]">
+              Select a common fabric preset or enter any custom fabric specification.
+            </p>
+          </div>
+          <input
+            id="adm-fabric"
+            type="text"
+            list="adm-fabric-presets"
+            value={formFabric}
+            onChange={(e) => setFormFabric(e.target.value)}
+            placeholder="e.g. French Terry, 100% Cotton, Fleece..."
+            className="sm:w-80 px-3.5 py-2 text-[13px] bg-[#1C1C1A] border border-[#2D2D2A] rounded-xl text-[#FFFFFF] placeholder:text-[#6E6E68] focus:outline-none focus:border-[#FF7300]"
+          />
+          <datalist id="adm-fabric-presets">
+            {FABRIC_PRESETS.map((preset) => (
+              <option key={preset} value={preset} />
+            ))}
+          </datalist>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {FABRIC_PRESETS.map((preset) => {
+            const active = formFabric.trim().toLowerCase() === preset.toLowerCase();
+            return (
+              <button
+                key={preset}
+                type="button"
+                onClick={() => setFormFabric(preset)}
+                className={`px-2.5 py-1 text-[11px] font-medium rounded-lg border transition-colors ${
+                  active
+                    ? 'bg-[#FF7300] text-[#0D0D0C] border-[#FF7300] font-semibold'
+                    : 'bg-[#1C1C1A] text-[#B5B5AE] border-[#2D2D2A] hover:text-[#FFFFFF]'
+                }`}
+              >
+                {preset}
+              </button>
+            );
+          })}
+          {formFabric.trim() !== '' && (
+            <button
+              type="button"
+              onClick={() => setFormFabric('')}
+              className="px-2.5 py-1 text-[11px] text-[#8E8E87] hover:text-[#FFFFFF] underline underline-offset-2"
+            >
+              Clear
+            </button>
+          )}
         </div>
       </div>
 
@@ -1577,6 +1781,327 @@ export const AdminProductFormModal: React.FC<AdminProductFormModalProps> = ({
             );
           })}
         </div>
+      </div>
+
+      {/* Related Products & Better Deal Recommendations */}
+      <div
+        data-testid="admin-recommendations-section"
+        className="p-4 sm:p-5 rounded-2xl bg-[#181816] border border-[#2D2D2A] space-y-4"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-[#FF7300]" />
+              <h3 className="font-display text-[15px] font-bold text-[#FFFFFF]">
+                Related Products &amp; Better Deal
+              </h3>
+            </div>
+            <p className="text-[12px] text-[#8E8E87] mt-0.5">
+              When products are attached to a section, ONLY your manually selected items appear in this order. Leave empty to use automatic suggestions.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-4 text-[12px] text-[#D4D4CE]">
+            <label className="inline-flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={recBetterDealEnabled}
+                onChange={(e) => setRecBetterDealEnabled(e.target.checked)}
+                className="accent-[#FF7300]"
+              />
+              <span>Show Better Deal</span>
+            </label>
+            <label className="inline-flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={recSimilarEnabled}
+                onChange={(e) => setRecSimilarEnabled(e.target.checked)}
+                className="accent-[#FF7300]"
+              />
+              <span>Show Similar Products</span>
+            </label>
+          </div>
+        </div>
+
+        {candidateCatalogProducts.length === 0 ? (
+          <p className="text-[12px] text-[#8E8E87]">
+            Publish at least two products to attach cross-product recommendations.
+          </p>
+        ) : (
+          <div className="space-y-4">
+            <div className="relative">
+              <Search className="w-4 h-4 text-[#8E8E87] absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                data-testid="admin-rec-search-input"
+                aria-label="Search store products by name or SKU to recommend"
+                value={recSearchQuery}
+                onChange={(e) => setRecSearchQuery(e.target.value)}
+                placeholder="Search products by name or variant SKU (e.g. ZRV-...)..."
+                className="w-full pl-10 pr-4 py-2.5 text-[13px] bg-[#1C1C1A] border border-[#2D2D2A] rounded-xl text-[#FFFFFF] placeholder:text-[#6E6E68] focus:outline-none focus:border-[#FF7300]"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 max-h-60 overflow-y-auto pr-1">
+              {filteredRecommendationResults.length === 0 ? (
+                <p className="text-[12px] text-[#8E8E87] col-span-full py-2">
+                  No matching store products found for &ldquo;{recSearchQuery}&rdquo;.
+                </p>
+              ) : (
+                filteredRecommendationResults.map((cand) => {
+                  const isBetterAttached = recBetterDealIds.includes(cand.id);
+                  const isSimilarAttached = recSimilarIds.includes(cand.id);
+                  const candStock = getTotalProductStock(cand);
+                  const candSku = cand.variants[0]?.sku || '';
+                  return (
+                    <div
+                      key={cand.id}
+                      data-testid={`admin-rec-candidate-${cand.id}`}
+                      className="flex items-center justify-between gap-2.5 p-2.5 rounded-xl bg-[#141413] border border-[#262624]"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                        <div className="w-10 h-10 rounded-lg overflow-hidden bg-[#1C1C1A] shrink-0">
+                          <SafeImage
+                            src={getPrimaryProductImage(cand)}
+                            alt={cand.name}
+                            className="w-full h-full object-cover"
+                          />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="text-[12px] font-semibold text-[#FFFFFF] truncate">
+                            {cand.name}
+                          </p>
+                          <p className="text-[11px] font-mono text-[#8E8E87] truncate">
+                            {formatPKR(cand.pricePkr)}
+                            {candSku ? ` · ${candSku}` : ''}
+                            {candStock <= 0 ? ' · Out of stock' : ''}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setRecBetterDealIds((prev) =>
+                              prev.includes(cand.id)
+                                ? prev.filter((id) => id !== cand.id)
+                                : [...prev, cand.id]
+                            )
+                          }
+                          className={`px-2 py-1 rounded-lg text-[10px] font-bold border transition-colors whitespace-nowrap ${
+                            isBetterAttached
+                              ? 'bg-[#FF7300] text-[#0D0D0C] border-[#FF7300]'
+                              : 'bg-[#1C1C1A] text-[#D4D4CE] border-[#2D2D2A] hover:border-[#FF7300]'
+                          }`}
+                        >
+                          {isBetterAttached ? '✓ Better Deal' : '+ Better Deal'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setRecSimilarIds((prev) =>
+                              prev.includes(cand.id)
+                                ? prev.filter((id) => id !== cand.id)
+                                : [...prev, cand.id]
+                            )
+                          }
+                          className={`px-2 py-1 rounded-lg text-[10px] font-bold border transition-colors whitespace-nowrap ${
+                            isSimilarAttached
+                              ? 'bg-[#FFFFFF] text-[#0D0D0C] border-[#FFFFFF]'
+                              : 'bg-[#1C1C1A] text-[#D4D4CE] border-[#2D2D2A] hover:border-[#FFFFFF]'
+                          }`}
+                        >
+                          {isSimilarAttached ? '✓ Similar' : '+ Similar'}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-1">
+              {/* Better Deal Manual Queue */}
+              <div
+                data-testid="admin-rec-better-list"
+                className="p-3.5 rounded-xl bg-[#141413] border border-[#262624] space-y-2.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[12px] font-semibold text-[#FFFFFF]">
+                    Better Deal Attachments ({recBetterDealIds.length})
+                  </span>
+                  <span className="text-[10px] font-mono text-[#8E8E87]">
+                    {recBetterDealIds.length > 0 ? 'Manual Only' : 'Auto Fallback'}
+                  </span>
+                </div>
+                {recBetterDealIds.length === 0 ? (
+                  <p className="text-[11px] text-[#6E6E68]">
+                    Empty — automatically highlights the best lower-priced in-stock alternative.
+                  </p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {recBetterDealIds.map((pid, idx) => {
+                      const item = candidateById.get(pid);
+                      if (!item) return null;
+                      const stock = getTotalProductStock(item);
+                      return (
+                        <div
+                          key={`bd-${pid}`}
+                          className="flex items-center justify-between gap-2 p-2 rounded-lg bg-[#1C1C1A] border border-[#2D2D2A]"
+                        >
+                          <div className="flex items-center gap-2 min-w-0 flex-1">
+                            <span className="text-[10px] font-mono text-[#8E8E87] w-4">
+                              {idx + 1}.
+                            </span>
+                            <div className="w-8 h-8 rounded overflow-hidden bg-[#141413] shrink-0">
+                              <SafeImage
+                                src={getPrimaryProductImage(item)}
+                                alt={item.name}
+                                className="w-full h-full object-cover"
+                              />
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <p className="text-[12px] font-medium text-[#FFFFFF] truncate">
+                                {item.name}
+                              </p>
+                              <p className="text-[10px] font-mono text-[#8E8E87]">
+                                {formatPKR(item.pricePkr)}
+                                {stock <= 0 ? ' · OOS (hidden)' : ''}
+                              </p>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              disabled={idx === 0}
+                              onClick={() =>
+                                setRecBetterDealIds((prev) => moveItem(prev, idx, idx - 1))
+                              }
+                              aria-label={`Move ${item.name} up in Better Deal`}
+                              className="p-1 text-[#A1A19A] hover:text-[#FFFFFF] disabled:opacity-30"
+                            >
+                              <ArrowUp className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={idx === recBetterDealIds.length - 1}
+                              onClick={() =>
+                                setRecBetterDealIds((prev) => moveItem(prev, idx, idx + 1))
+                              }
+                              aria-label={`Move ${item.name} down in Better Deal`}
+                              className="p-1 text-[#A1A19A] hover:text-[#FFFFFF] disabled:opacity-30"
+                            >
+                              <ArrowDown className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setRecBetterDealIds((prev) => prev.filter((id) => id !== pid))
+                              }
+                              aria-label={`Remove ${item.name} from Better Deal`}
+                              className="p-1 text-[#A1A19A] hover:text-[#FCA5A5]"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Similar Products Manual Queue */}
+              <div
+                data-testid="admin-rec-similar-list"
+                className="p-3.5 rounded-xl bg-[#141413] border border-[#262624] space-y-2.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[12px] font-semibold text-[#FFFFFF]">
+                    Similar Products Attachments ({recSimilarIds.length})
+                  </span>
+                  <span className="text-[10px] font-mono text-[#8E8E87]">
+                    {recSimilarIds.length > 0 ? 'Manual Only' : 'Auto Fallback'}
+                  </span>
+                </div>
+                {recSimilarIds.length === 0 ? (
+                  <p className="text-[11px] text-[#6E6E68]">
+                    Empty — automatically suggests matching in-stock hoodies from the catalog.
+                  </p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {recSimilarIds.map((pid, idx) => {
+                      const item = candidateById.get(pid);
+                      if (!item) return null;
+                      const stock = getTotalProductStock(item);
+                      return (
+                        <div
+                          key={`sim-${pid}`}
+                          className="flex items-center justify-between gap-2 p-2 rounded-lg bg-[#1C1C1A] border border-[#2D2D2A]"
+                        >
+                          <div className="flex items-center gap-2 min-w-0 flex-1">
+                            <span className="text-[10px] font-mono text-[#8E8E87] w-4">
+                              {idx + 1}.
+                            </span>
+                            <div className="w-8 h-8 rounded overflow-hidden bg-[#141413] shrink-0">
+                              <SafeImage
+                                src={getPrimaryProductImage(item)}
+                                alt={item.name}
+                                className="w-full h-full object-cover"
+                              />
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <p className="text-[12px] font-medium text-[#FFFFFF] truncate">
+                                {item.name}
+                              </p>
+                              <p className="text-[10px] font-mono text-[#8E8E87]">
+                                {formatPKR(item.pricePkr)}
+                                {stock <= 0 ? ' · OOS (hidden)' : ''}
+                              </p>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              disabled={idx === 0}
+                              onClick={() =>
+                                setRecSimilarIds((prev) => moveItem(prev, idx, idx - 1))
+                              }
+                              aria-label={`Move ${item.name} up in Similar Products`}
+                              className="p-1 text-[#A1A19A] hover:text-[#FFFFFF] disabled:opacity-30"
+                            >
+                              <ArrowUp className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={idx === recSimilarIds.length - 1}
+                              onClick={() =>
+                                setRecSimilarIds((prev) => moveItem(prev, idx, idx + 1))
+                              }
+                              aria-label={`Move ${item.name} down in Similar Products`}
+                              className="p-1 text-[#A1A19A] hover:text-[#FFFFFF] disabled:opacity-30"
+                            >
+                              <ArrowDown className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setRecSimilarIds((prev) => prev.filter((id) => id !== pid))
+                              }
+                              aria-label={`Remove ${item.name} from Similar Products`}
+                              className="p-1 text-[#A1A19A] hover:text-[#FCA5A5]"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Editorial Note */}

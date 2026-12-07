@@ -2,10 +2,11 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Search, X } from 'lucide-react';
 import {
   filterAndSortHoodies,
-  formatPKR,
+  formatProductWeight,
   getDefaultVariant,
   getEffectiveVariantPricing,
   getPrimaryProductImage,
+  splitPKR,
 } from '../lib/commerce';
 import { HoodieProduct } from '../lib/types';
 import { SafeImage } from './SafeImage';
@@ -83,6 +84,9 @@ export const SearchOverlay: React.FC<SearchOverlayProps> = ({
               const defVariant = getDefaultVariant(product);
               const pricing = getEffectiveVariantPricing(product, defVariant);
               const thumb = getPrimaryProductImage(product);
+              const weightLabel = formatProductWeight(product);
+              const salePkr = splitPKR(pricing.pricePkr);
+              const comparePkr = pricing.compareAtPkr ? splitPKR(pricing.compareAtPkr) : null;
               return (
                 <button
                   key={product.id}
@@ -106,18 +110,26 @@ export const SearchOverlay: React.FC<SearchOverlayProps> = ({
                         {product.name}
                       </p>
                       <p className="text-[12px] text-[#6E6E68] truncate">
-                        {product.category} · {product.gsm} GSM · {product.variants.length} colours
+                        {[
+                          product.category,
+                          weightLabel,
+                          `${product.variants.length} colours`,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
                       </p>
                     </div>
                   </div>
-                  <div className="text-right font-mono tabular-nums shrink-0">
-                    {pricing.compareAtPkr && (
-                      <span className="block text-[11px] text-[#8E8E87] line-through">
-                        {formatPKR(pricing.compareAtPkr)}
+                  <div className="flex flex-col items-end gap-0.5 text-right font-mono tabular-nums shrink-0">
+                    {comparePkr && (
+                      <span className="inline-flex items-baseline gap-1 whitespace-nowrap text-[11px] text-[#8E8E87] line-through">
+                        <span>{comparePkr.currency}</span>
+                        <span>{comparePkr.amount}</span>
                       </span>
                     )}
-                    <span className="text-[13px] font-medium text-[#111111]">
-                      {formatPKR(pricing.pricePkr)}
+                    <span className="inline-flex items-baseline gap-1 whitespace-nowrap text-[13px] font-medium text-[#111111]">
+                      <span>{salePkr.currency}</span>
+                      <span>{salePkr.amount}</span>
                     </span>
                   </div>
                 </button>

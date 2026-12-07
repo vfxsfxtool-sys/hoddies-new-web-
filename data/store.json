@@ -1,47 +1,6 @@
 {
   "products": [
     {
-      "id": "zrv-mx1uypxm",
-      "slug": "women's-stitched-fleece-printed-fleece-jacket",
-      "name": "Women's Stitched Fleece Printed Fleece Jacket",
-      "heroWord": "WOMENSSTIT",
-      "category": "Essential",
-      "collectionId": "col-streetwear",
-      "pricePkr": 2900,
-      "gsm": 385,
-      "fabricComposition": "100% Combed Pakistani Cotton Fleece",
-      "fitLabel": "Boxy Dropped Shoulder",
-      "shortDescription": "Fleece\nPattern\nPrinted\nNeck Type\nRound Neck\nAvailable Sizes\nMedium, Large, X-Large\nNumber Of Pieces\n1 Pc\nPackage Includes\n1 x Jacket",
-      "editorialNote": "Crafted in small batches for year-round wear across Pakistan.",
-      "badge": "New",
-      "featuredInHero": false,
-      "isNewArrival": true,
-      "isBestSeller": false,
-      "stock": 31,
-      "sizes": [
-        "S",
-        "M",
-        "L",
-        "XL"
-      ],
-      "specs": {
-        "weight": "385 GSM",
-        "cotton": "100% Cotton",
-        "shrinkage": "Pre-shrunk"
-      },
-      "variants": [
-        {
-          "id": "var-mx1uyp18",
-          "colorName": "BLUE/RED/WHITE",
-          "swatchHex": "#EDEBE4",
-          "imageUrl": "https://ovlxgmzchltegcbuqflf.supabase.co/storage/v1/object/public/cb364620-589f-4129-a065-9392761d6a88/uploads/zrv-mx1usihy-f6539f52.jpg",
-          "images": [
-            "https://ovlxgmzchltegcbuqflf.supabase.co/storage/v1/object/public/cb364620-589f-4129-a065-9392761d6a88/uploads/zrv-mx1usihy-f6539f52.jpg"
-          ]
-        }
-      ]
-    },
-    {
       "id": "zrv-kora",
       "slug": "the-kora",
       "name": "Kora",
@@ -58,7 +17,7 @@
       "featuredInHero": true,
       "isNewArrival": true,
       "isBestSeller": true,
-      "stock": 40,
+      "stock": 43,
       "sizes": [
         "XS",
         "S",
@@ -113,6 +72,11 @@
             "/src/assets/images/hoodie_monolith_slate_1795369648326.jpg"
           ]
         }
+      ],
+      "defaultVariantId": "kora-chalk",
+      "primaryImageUrl": "/src/assets/images/hoodie_kora_chalk_1795369647536.jpg",
+      "images": [
+        "/src/assets/images/hoodie_kora_chalk_1795369647536.jpg"
       ]
     },
     {
@@ -132,7 +96,7 @@
       "featuredInHero": true,
       "isNewArrival": true,
       "isBestSeller": true,
-      "stock": 27,
+      "stock": 29,
       "sizes": [
         "S",
         "M",
@@ -166,7 +130,156 @@
             "/src/assets/images/hoodie_monolith_slate_1795369648326.jpg"
           ]
         }
+      ],
+      "defaultVariantId": "vesper-obsidian",
+      "primaryImageUrl": "/src/assets/images/hoodie_vesper_obsidian_1795369647720.jpg",
+      "images": [
+        "/src/assets/images/hoodie_vesper_obsidian_1795369647720.jpg"
       ]
+    },
+    {
+      "id": "zrv-mx1uypxm",
+      "slug": "women's-stitched-fleece-printed-fleece-jacket",
+      "name": "Women's Stitched Fleece Printed Fleece Jacket",
+      "heroWord": "WOMENSSTIT",
+      "category": "Essential",
+      "collectionId": "col-streetwear",
+      "pricePkr": 2900,
+      "compareAtPkr": 3499,
+      "gsm": 285,
+      "weightValue": 285,
+      "weightUnit": "GSM",
+      "fabricComposition": "100% Combed Pakistani Cotton Fleece",
+      "fitLabel": "Boxy Dropped Shoulder",
+      "shortDescription": "Fleece\nPattern\nPrinted\nNeck Type\nRound Neck\nAvailable Sizes\nMedium, Large, X-Large\nNumber Of Pieces\n1 Pc\nPackage Includes\n1 x Jacket",
+      "editorialNote": "Crafted in small batches for year-round wear across Pakistan.",
+      "badge": "New",
+      "featuredInHero": false,
+      "isNewArrival": true,
+      "isBestSeller": false,
+      "stock": 72,
+      "sizes": [
+        "S",
+        "M",
+        "L",
+        "XL"
+      ],
+      "specs": {
+        "weight": "285 GSM",
+        "cotton": "100% Combed Pakistani Cotton Fleece",
+        "shrinkage": "Pre-shrunk"
+      },
+      "variants": [
+        {
+          "id": "var-mx1uyp18",
+          "colorName": "WHITE",
+          "swatchHex": "#EDEBE4",
+          "imageUrl": "https://ovlxgmzchltegcbuqflf.supabase.co/storage/v1/object/public/cb364620-589f-4129-a065-9392761d6a88/uploads/zrv-mx21f70m-02683a48.jpg",
+          "images": [
+            "https://ovlxgmzchltegcbuqflf.supabase.co/storage/v1/object/public/cb364620-589f-4129-a065-9392761d6a88/uploads/zrv-mx21f70m-02683a48.jpg"
+          ],
+          "sizeInventory": [
+            {
+              "size": "S",
+              "stock": 8,
+              "available": true
+            },
+            {
+              "size": "M",
+              "stock": 8,
+              "available": true
+            },
+            {
+              "size": "L",
+              "stock": 8,
+              "available": true
+            },
+            {
+              "size": "XL",
+              "stock": 8,
+              "available": true
+            }
+          ],
+          "stock": 32
+        },
+        {
+          "id": "var-mx21dknj-1",
+          "colorName": "RED",
+          "swatchHex": "#c70000",
+          "imageUrl": "https://ovlxgmzchltegcbuqflf.supabase.co/storage/v1/object/public/cb364620-589f-4129-a065-9392761d6a88/uploads/zrv-mx21ervs-868f20bb.jpg",
+          "images": [
+            "https://ovlxgmzchltegcbuqflf.supabase.co/storage/v1/object/public/cb364620-589f-4129-a065-9392761d6a88/uploads/zrv-mx21ervs-868f20bb.jpg"
+          ],
+          "sizeInventory": [
+            {
+              "size": "S",
+              "stock": 5,
+              "available": true
+            },
+            {
+              "size": "M",
+              "stock": 5,
+              "available": true
+            },
+            {
+              "size": "L",
+              "stock": 5,
+              "available": true
+            },
+            {
+              "size": "XL",
+              "stock": 5,
+              "available": true
+            }
+          ],
+          "stock": 20
+        },
+        {
+          "id": "var-mx21doi7-2",
+          "colorName": "NAVY",
+          "swatchHex": "#00023d",
+          "imageUrl": "https://ovlxgmzchltegcbuqflf.supabase.co/storage/v1/object/public/cb364620-589f-4129-a065-9392761d6a88/uploads/zrv-mx21eyvs-2cd58b6e.jpg",
+          "images": [
+            "https://ovlxgmzchltegcbuqflf.supabase.co/storage/v1/object/public/cb364620-589f-4129-a065-9392761d6a88/uploads/zrv-mx21eyvs-2cd58b6e.jpg"
+          ],
+          "sizeInventory": [
+            {
+              "size": "S",
+              "stock": 5,
+              "available": true
+            },
+            {
+              "size": "M",
+              "stock": 5,
+              "available": true
+            },
+            {
+              "size": "L",
+              "stock": 5,
+              "available": true
+            },
+            {
+              "size": "XL",
+              "stock": 5,
+              "available": true
+            }
+          ],
+          "stock": 20
+        }
+      ],
+      "defaultVariantId": "var-mx1uyp18",
+      "primaryImageUrl": "https://ovlxgmzchltegcbuqflf.supabase.co/storage/v1/object/public/cb364620-589f-4129-a065-9392761d6a88/uploads/zrv-mx1usihy-f6539f52.jpg",
+      "images": [
+        "https://ovlxgmzchltegcbuqflf.supabase.co/storage/v1/object/public/cb364620-589f-4129-a065-9392761d6a88/uploads/zrv-mx1usihy-f6539f52.jpg",
+        "https://ovlxgmzchltegcbuqflf.supabase.co/storage/v1/object/public/cb364620-589f-4129-a065-9392761d6a88/uploads/zrv-mx21czf2-96c2e165.jpg",
+        "https://ovlxgmzchltegcbuqflf.supabase.co/storage/v1/object/public/cb364620-589f-4129-a065-9392761d6a88/uploads/zrv-mx21d2v7-b11a3a80.jpg"
+      ],
+      "recommendations": {
+        "betterDealEnabled": true,
+        "similarProductsEnabled": true,
+        "betterDealProductIds": [],
+        "similarProductIds": []
+      }
     },
     {
       "id": "zrv-monolith",
@@ -204,10 +317,7 @@
           "colorName": "Concrete / Slate",
           "swatchHex": "#596066",
           "secondaryHex": "#2C3135",
-          "imageUrl": "/src/assets/images/hoodie_monolith_slate_1795369648326.jpg",
-          "images": [
-            "/src/assets/images/hoodie_monolith_slate_1795369648326.jpg"
-          ]
+          "imageUrl": "/src/assets/images/hoodie_monolith_slate_1795369648326.jpg"
         },
         {
           "id": "monolith-obsidian",
@@ -229,6 +339,11 @@
             "/src/assets/images/hoodie_kora_chalk_1795369647536.jpg"
           ]
         }
+      ],
+      "defaultVariantId": "monolith-slate",
+      "primaryImageUrl": "/src/assets/images/hoodie_monolith_slate_1795369648326.jpg",
+      "images": [
+        "/src/assets/images/hoodie_monolith_slate_1795369648326.jpg"
       ]
     },
     {
@@ -248,7 +363,7 @@
       "featuredInHero": true,
       "isNewArrival": true,
       "isBestSeller": false,
-      "stock": 54,
+      "stock": 55,
       "sizes": [
         "XS",
         "S",
@@ -293,6 +408,11 @@
             "/src/assets/images/hoodie_onyx_sand_1795369647003.jpg"
           ]
         }
+      ],
+      "defaultVariantId": "drift-cobalt",
+      "primaryImageUrl": "/src/assets/images/hoodie_drift_cobalt_1795369648190.jpg",
+      "images": [
+        "/src/assets/images/hoodie_drift_cobalt_1795369648190.jpg"
       ]
     },
     {
@@ -331,10 +451,7 @@
           "colorName": "Desert / Sand",
           "swatchHex": "#D1BA97",
           "secondaryHex": "#9C8461",
-          "imageUrl": "/src/assets/images/hoodie_onyx_sand_1795369647003.jpg",
-          "images": [
-            "/src/assets/images/hoodie_onyx_sand_1795369647003.jpg"
-          ]
+          "imageUrl": "/src/assets/images/hoodie_onyx_sand_1795369647003.jpg"
         },
         {
           "id": "dune-clay",
@@ -346,6 +463,11 @@
             "/src/assets/images/hoodie_kora_clay_1795369647637.jpg"
           ]
         }
+      ],
+      "defaultVariantId": "dune-sand",
+      "primaryImageUrl": "/src/assets/images/hoodie_onyx_sand_1795369647003.jpg",
+      "images": [
+        "/src/assets/images/hoodie_onyx_sand_1795369647003.jpg"
       ]
     },
     {
@@ -383,10 +505,7 @@
           "colorName": "Kiln / Terracotta",
           "swatchHex": "#9C422B",
           "secondaryHex": "#7A301D",
-          "imageUrl": "/src/assets/images/hoodie_kora_clay_1795369647637.jpg",
-          "images": [
-            "/src/assets/images/hoodie_kora_clay_1795369647637.jpg"
-          ]
+          "imageUrl": "/src/assets/images/hoodie_kora_clay_1795369647637.jpg"
         },
         {
           "id": "solstice-chalk",
@@ -398,7 +517,94 @@
             "/src/assets/images/hoodie_kora_chalk_1795369647536.jpg"
           ]
         }
+      ],
+      "defaultVariantId": "solstice-clay",
+      "primaryImageUrl": "/src/assets/images/hoodie_kora_clay_1795369647637.jpg",
+      "images": [
+        "/src/assets/images/hoodie_kora_clay_1795369647637.jpg"
       ]
+    },
+    {
+      "id": "zrv-mx6gorbu",
+      "slug": "1-pc-men's-fleece-plain-zipper-hoodie",
+      "name": "1 Pc Men's Fleece Plain Zipper Hoodie",
+      "heroWord": "1PCMENSFLE",
+      "category": "Zip-Up",
+      "collectionId": "col-essentials",
+      "pricePkr": 2200,
+      "compareAtPkr": 3499,
+      "gsm": 275,
+      "weightValue": 275,
+      "weightUnit": "GSM",
+      "fabricComposition": "100% Combed Pakistani Cotton Fleece",
+      "fitLabel": "Boxy Dropped Shoulder",
+      "shortDescription": "Gender\nMen's\nFabric\nFleece\nPattern\nPlain\nNeck Type\nHooded Neck\nPackage Includes\n1 x Zipper Hoodie",
+      "editorialNote": "Crafted in small batches for year-round wear across Pakistan.",
+      "badge": "Limited Run",
+      "featuredInHero": false,
+      "isNewArrival": false,
+      "isBestSeller": true,
+      "stock": 68,
+      "sizes": [
+        "S",
+        "M",
+        "L",
+        "XL"
+      ],
+      "specs": {
+        "weight": "275 GSM",
+        "cotton": "100% Combed Pakistani Cotton Fleece",
+        "shrinkage": "Pre-shrunk"
+      },
+      "variants": [
+        {
+          "id": "var-mx6gkpim-0",
+          "colorName": "DUST BROWN",
+          "swatchHex": "#7a3b00",
+          "imageUrl": "https://ovlxgmzchltegcbuqflf.supabase.co/storage/v1/object/public/cb364620-589f-4129-a065-9392761d6a88/uploads/zrv-mx6gp4lp-f7a54050.jpg",
+          "images": [
+            "https://ovlxgmzchltegcbuqflf.supabase.co/storage/v1/object/public/cb364620-589f-4129-a065-9392761d6a88/uploads/zrv-mx6gp4lp-f7a54050.jpg",
+            "https://ovlxgmzchltegcbuqflf.supabase.co/storage/v1/object/public/cb364620-589f-4129-a065-9392761d6a88/uploads/zrv-mx6h1pyg-cb6138f1.jpg",
+            "https://ovlxgmzchltegcbuqflf.supabase.co/storage/v1/object/public/cb364620-589f-4129-a065-9392761d6a88/uploads/zrv-mx6h1s65-cb4d2e98.jpg"
+          ],
+          "sizeInventory": [
+            {
+              "size": "S",
+              "stock": 14,
+              "available": true
+            },
+            {
+              "size": "M",
+              "stock": 20,
+              "available": true
+            },
+            {
+              "size": "L",
+              "stock": 20,
+              "available": true
+            },
+            {
+              "size": "XL",
+              "stock": 14,
+              "available": true
+            }
+          ],
+          "stock": 68
+        }
+      ],
+      "defaultVariantId": "var-mx6gkpim-0",
+      "primaryImageUrl": "https://ovlxgmzchltegcbuqflf.supabase.co/storage/v1/object/public/cb364620-589f-4129-a065-9392761d6a88/uploads/zrv-mx6gme81-f4748b2f.jpg",
+      "images": [
+        "https://ovlxgmzchltegcbuqflf.supabase.co/storage/v1/object/public/cb364620-589f-4129-a065-9392761d6a88/uploads/zrv-mx6gme81-f4748b2f.jpg",
+        "https://ovlxgmzchltegcbuqflf.supabase.co/storage/v1/object/public/cb364620-589f-4129-a065-9392761d6a88/uploads/zrv-mx6gmbsg-e2e2be4b.jpg",
+        "https://ovlxgmzchltegcbuqflf.supabase.co/storage/v1/object/public/cb364620-589f-4129-a065-9392761d6a88/uploads/zrv-mx6gm9e4-ccd86ad9.jpg"
+      ],
+      "recommendations": {
+        "betterDealEnabled": true,
+        "similarProductsEnabled": true,
+        "betterDealProductIds": [],
+        "similarProductIds": []
+      }
     },
     {
       "id": "zrv-canopy",
@@ -437,10 +643,7 @@
           "colorName": "Margalla / Olive",
           "swatchHex": "#6F785A",
           "secondaryHex": "#4E563F",
-          "imageUrl": "/src/assets/images/hoodie_kora_moss_1795369648281.jpg",
-          "images": [
-            "/src/assets/images/hoodie_kora_moss_1795369648281.jpg"
-          ]
+          "imageUrl": "/src/assets/images/hoodie_kora_moss_1795369648281.jpg"
         },
         {
           "id": "canopy-cobalt",
@@ -452,6 +655,11 @@
             "/src/assets/images/hoodie_drift_cobalt_1795369648190.jpg"
           ]
         }
+      ],
+      "defaultVariantId": "canopy-moss",
+      "primaryImageUrl": "/src/assets/images/hoodie_kora_moss_1795369648281.jpg",
+      "images": [
+        "/src/assets/images/hoodie_kora_moss_1795369648281.jpg"
       ]
     },
     {
@@ -489,10 +697,7 @@
           "colorName": "Gallery / Chalk",
           "swatchHex": "#EDEBE4",
           "secondaryHex": "#D4D0C5",
-          "imageUrl": "/src/assets/images/hoodie_kora_chalk_1795369647536.jpg",
-          "images": [
-            "/src/assets/images/hoodie_kora_chalk_1795369647536.jpg"
-          ]
+          "imageUrl": "/src/assets/images/hoodie_kora_chalk_1795369647536.jpg"
         },
         {
           "id": "atelier-obsidian",
@@ -504,6 +709,11 @@
             "/src/assets/images/hoodie_vesper_obsidian_1795369647720.jpg"
           ]
         }
+      ],
+      "defaultVariantId": "atelier-chalk",
+      "primaryImageUrl": "/src/assets/images/hoodie_kora_chalk_1795369647536.jpg",
+      "images": [
+        "/src/assets/images/hoodie_kora_chalk_1795369647536.jpg"
       ]
     }
   ],
@@ -546,6 +756,66 @@
   ],
   "orders": [
     {
+      "id": "ord-mx259d50",
+      "orderNumber": "ZRV-1049",
+      "createdAt": "2026-11-29T17:59:54.564+00:00",
+      "status": "Cancelled",
+      "customer": {
+        "city": "Lahore",
+        "email": "zafaru4545@gmail.com",
+        "notes": "",
+        "phone": "03084540977",
+        "address": "islam Street",
+        "fullName": "Zafar Ali",
+        "promoCode": "",
+        "postalCode": "54000",
+        "paymentMethod": "COD"
+      },
+      "items": [
+        {
+          "key": "zrv-mx1uypxm::var-mx1uyp18::L",
+          "sku": "ZRV-WOME-BLU",
+          "size": "L",
+          "category": "Essential",
+          "imageUrl": "https://ovlxgmzchltegcbuqflf.supabase.co/storage/v1/object/public/cb364620-589f-4129-a065-9392761d6a88/uploads/zrv-mx21f70m-02683a48.jpg",
+          "pricePkr": 2900,
+          "quantity": 1,
+          "colorName": "BLUE/RED/WHITE",
+          "productId": "zrv-mx1uypxm",
+          "variantId": "var-mx1uyp18",
+          "productName": "Women's Stitched Fleece Printed Fleece Jacket",
+          "compareAtPkr": 3499
+        }
+      ],
+      "subtotalPkr": 2900,
+      "shippingPkr": 350,
+      "totalPkr": 3250,
+      "trackingToken": "fae59815ec197bac2ad42654461743ee",
+      "cancelledAt": "2026-11-29T18:01:51.362+00:00",
+      "cancelledBy": "admin",
+      "cancellationReason": "Cancelled by store admin",
+      "stockRestored": true,
+      "statusHistory": [
+        {
+          "at": "2026-11-29T17:59:54.564Z",
+          "note": "Order placed via ZORVIQUE checkout",
+          "actor": "customer",
+          "status": "Pending"
+        },
+        {
+          "at": "2026-11-29T18:01:39.355Z",
+          "actor": "admin",
+          "status": "Dispatched"
+        },
+        {
+          "at": "2026-11-29T18:01:51.362Z",
+          "note": "Cancelled by store admin",
+          "actor": "admin",
+          "status": "Cancelled"
+        }
+      ]
+    },
+    {
       "id": "ord-mx1wybtw",
       "orderNumber": "ZRV-1048",
       "createdAt": "2026-11-29T14:07:22.724+00:00",
@@ -580,6 +850,10 @@
       "shippingPkr": 350,
       "totalPkr": 10150,
       "trackingToken": "a71d453556e37a1e9c515e9b91aa2c51",
+      "cancelledAt": "2026-11-29T14:07:25.191+00:00",
+      "cancelledBy": "customer",
+      "cancellationReason": "Cancelled by customer",
+      "stockRestored": true,
       "statusHistory": [
         {
           "at": "2026-11-29T14:07:22.724Z",
@@ -588,22 +862,18 @@
           "status": "Pending"
         },
         {
-          "status": "Cancelled",
           "at": "2026-11-29T14:07:25.191Z",
+          "note": "Cancelled by customer",
           "actor": "customer",
-          "note": "Cancelled by customer"
+          "status": "Cancelled"
         }
-      ],
-      "cancelledAt": "2026-11-29T14:07:25.191Z",
-      "cancelledBy": "customer",
-      "cancellationReason": "Cancelled by customer",
-      "stockRestored": true
+      ]
     },
     {
       "id": "ord-mx1wv2e0",
       "orderNumber": "ZRV-1047",
       "createdAt": "2026-11-29T14:04:50.52+00:00",
-      "status": "Pending",
+      "status": "Cancelled",
       "customer": {
         "city": "Lahore",
         "email": "bilal-qa@example.pk",
@@ -634,12 +904,22 @@
       "shippingPkr": 350,
       "totalPkr": 10150,
       "trackingToken": "9330bc75509571e0c374d92b93174c69",
+      "cancelledAt": "2026-12-02T18:08:17.425+00:00",
+      "cancelledBy": "admin",
+      "cancellationReason": "Cancelled by store admin",
+      "stockRestored": true,
       "statusHistory": [
         {
           "at": "2026-11-29T14:04:50.520Z",
           "note": "Order placed via ZORVIQUE checkout",
           "actor": "customer",
           "status": "Pending"
+        },
+        {
+          "at": "2026-12-02T18:08:17.425Z",
+          "note": "Cancelled by store admin",
+          "actor": "admin",
+          "status": "Cancelled"
         }
       ]
     },
@@ -647,7 +927,7 @@
       "id": "ord-mx1wtqmf",
       "orderNumber": "ZRV-1046",
       "createdAt": "2026-11-29T14:03:48.615+00:00",
-      "status": "Pending",
+      "status": "Cancelled",
       "customer": {
         "city": "Lahore",
         "email": "bilal-qa@example.pk",
@@ -678,12 +958,22 @@
       "shippingPkr": 350,
       "totalPkr": 10150,
       "trackingToken": "4b6e5a69d5f7819c17da414f86d4148f",
+      "cancelledAt": "2026-12-02T18:08:21.545+00:00",
+      "cancelledBy": "admin",
+      "cancellationReason": "Cancelled by store admin",
+      "stockRestored": true,
       "statusHistory": [
         {
           "at": "2026-11-29T14:03:48.615Z",
           "note": "Order placed via ZORVIQUE checkout",
           "actor": "customer",
           "status": "Pending"
+        },
+        {
+          "at": "2026-12-02T18:08:21.545Z",
+          "note": "Cancelled by store admin",
+          "actor": "admin",
+          "status": "Cancelled"
         }
       ]
     },
@@ -722,7 +1012,7 @@
       "shippingPkr": 350,
       "totalPkr": 9750,
       "trackingToken": "760ad7ab250a5ea909437a957f3290e6",
-      "cancelledAt": "2026-11-29T13:43:04.955Z",
+      "cancelledAt": "2026-11-29T13:43:04.955+00:00",
       "cancelledBy": "customer",
       "cancellationReason": "QA automated verification test",
       "stockRestored": true,
@@ -745,7 +1035,7 @@
       "id": "ord-mx1v0yzq",
       "orderNumber": "ZRV-1044",
       "createdAt": "2026-11-29T13:13:26.822+00:00",
-      "status": "Delivered",
+      "status": "Cancelled",
       "customer": {
         "city": "Lahore",
         "email": "zafaru4545@gmail.com",
@@ -773,13 +1063,32 @@
       ],
       "subtotalPkr": 2900,
       "shippingPkr": 350,
-      "totalPkr": 3250
+      "totalPkr": 3250,
+      "trackingToken": "8d371469ff614f36b817e764b56fc6f1",
+      "cancelledAt": "2026-11-29T14:48:37.018+00:00",
+      "cancelledBy": "admin",
+      "cancellationReason": "Cancelled by store admin",
+      "stockRestored": true,
+      "statusHistory": [
+        {
+          "at": "2026-11-29T13:13:26.822+00:00",
+          "note": "Initial order state",
+          "actor": "system",
+          "status": "Delivered"
+        },
+        {
+          "at": "2026-11-29T14:48:37.018Z",
+          "note": "Cancelled by store admin",
+          "actor": "admin",
+          "status": "Cancelled"
+        }
+      ]
     },
     {
       "id": "ord-mws4zyjo",
       "orderNumber": "ZRV-1043",
       "createdAt": "2026-11-22T17:54:53.988+00:00",
-      "status": "Pending",
+      "status": "Cancelled",
       "customer": {
         "city": "Lahore",
         "email": "bilal@zorvique.pk",
@@ -806,13 +1115,32 @@
       ],
       "subtotalPkr": 11400,
       "shippingPkr": 350,
-      "totalPkr": 11750
+      "totalPkr": 11750,
+      "trackingToken": "b70485af7eed4ce59bca88479f60184f",
+      "cancelledAt": "2026-12-02T18:08:23.356+00:00",
+      "cancelledBy": "admin",
+      "cancellationReason": "Cancelled by store admin",
+      "stockRestored": true,
+      "statusHistory": [
+        {
+          "at": "2026-11-22T17:54:53.988+00:00",
+          "note": "Initial order state",
+          "actor": "system",
+          "status": "Pending"
+        },
+        {
+          "at": "2026-12-02T18:08:23.356Z",
+          "note": "Cancelled by store admin",
+          "actor": "admin",
+          "status": "Cancelled"
+        }
+      ]
     },
     {
       "id": "ord-1042",
       "orderNumber": "ZRV-1042",
       "createdAt": "2026-11-21T09:15:00+00:00",
-      "status": "Confirmed",
+      "status": "Cancelled",
       "customer": {
         "city": "Islamabad",
         "email": "zainab.raza@example.pk",
@@ -838,13 +1166,32 @@
       ],
       "subtotalPkr": 11400,
       "shippingPkr": 350,
-      "totalPkr": 11750
+      "totalPkr": 11750,
+      "trackingToken": "ddc5615270954920b5e89a66ac2170ef",
+      "cancelledAt": "2026-12-02T18:08:24.824+00:00",
+      "cancelledBy": "admin",
+      "cancellationReason": "Cancelled by store admin",
+      "stockRestored": true,
+      "statusHistory": [
+        {
+          "at": "2026-11-21T09:15:00+00:00",
+          "note": "Initial order state",
+          "actor": "system",
+          "status": "Confirmed"
+        },
+        {
+          "at": "2026-12-02T18:08:24.824Z",
+          "note": "Cancelled by store admin",
+          "actor": "admin",
+          "status": "Cancelled"
+        }
+      ]
     },
     {
       "id": "ord-1041",
       "orderNumber": "ZRV-1041",
       "createdAt": "2026-11-20T14:22:00+00:00",
-      "status": "Dispatched",
+      "status": "Cancelled",
       "customer": {
         "city": "Lahore",
         "email": "hamza.tariq@example.pk",
@@ -882,7 +1229,26 @@
       ],
       "subtotalPkr": 18400,
       "shippingPkr": 0,
-      "totalPkr": 18400
+      "totalPkr": 18400,
+      "trackingToken": "eac5332c3ce4458993494116212ebbf8",
+      "cancelledAt": "2026-12-02T18:08:25.043+00:00",
+      "cancelledBy": "admin",
+      "cancellationReason": "Cancelled by store admin",
+      "stockRestored": true,
+      "statusHistory": [
+        {
+          "at": "2026-11-20T14:22:00+00:00",
+          "note": "Initial order state",
+          "actor": "system",
+          "status": "Dispatched"
+        },
+        {
+          "at": "2026-12-02T18:08:25.043Z",
+          "note": "Cancelled by store admin",
+          "actor": "admin",
+          "status": "Cancelled"
+        }
+      ]
     }
   ],
   "subscribers": [],
@@ -897,6 +1263,7 @@
     "showNewArrivals": true,
     "showCollectionsCampaign": true,
     "showCraftBreakdown": true,
+    "showInstagramFeed": true,
     "showBestSellers": true,
     "showAtelierSection": true,
     "showWhatsappHelpline": true,
@@ -914,14 +1281,53 @@
     "collectionCard3Image": "/src/assets/images/lifestyle_islamabad_motion_1795369647731.jpg",
     "atelierMainImage": "/src/assets/images/lifestyle_studio_atelier_1795369648371.jpg",
     "atelierDetailImage": "/src/assets/images/hoodie_onyx_sand_1795369647003.jpg",
-    "freeShippingThresholdPkr": 12000,
-    "standardShippingPkr": 350,
+    "freeShippingThresholdPkr": 3999,
+    "standardShippingPkr": 250,
     "lowStockThreshold": 5,
     "deliveryEstimateText": "Estimated delivery: 2–4 working days via Leopards / TCS.",
     "returnPolicyText": "Unworn with tags, instant size swap",
     "promoCode": "ZORVIQUE15",
     "promoDiscountPct": 15,
     "promoActive": false,
+    "thresholdDiscountActive": false,
+    "thresholdDiscountMinSubtotalPkr": 6000,
+    "thresholdDiscountPct": 10,
+    "thresholdDiscountMaxPkr": 10,
+    "thresholdDiscountMessage": "Congratulations! You unlocked 10% OFF.",
+    "cartRewardsEnabled": true,
+    "cartRewardsRotatingMessagesEnabled": true,
+    "cartRewardMilestones": [
+      {
+        "id": "rw-free-shipping",
+        "enabled": true,
+        "targetSubtotalPkr": 3999,
+        "rewardType": "free_shipping",
+        "title": "FREE SHIPPING",
+        "message": "Free Nationwide Delivery unlocked across Pakistan.",
+        "order": 0
+      },
+      {
+        "id": "rw-tier-1",
+        "enabled": true,
+        "targetSubtotalPkr": 6000,
+        "rewardType": "fixed_discount",
+        "discountAmountPkr": 400,
+        "title": "PKR 400 OFF",
+        "message": "Congratulations! {400} OFF unlocked automatically.",
+        "order": 1
+      },
+      {
+        "id": "rw-tier-2",
+        "enabled": false,
+        "targetSubtotalPkr": 20000,
+        "rewardType": "percentage_discount",
+        "discountPct": 15,
+        "maxDiscountPkr": 0,
+        "title": "15% OFF",
+        "message": "Top Reward unlocked — 15% OFF applied automatically.",
+        "order": 2
+      }
+    ],
     "enableCod": true,
     "enableJazzCash": true,
     "enableEasypaisa": true,
@@ -932,17 +1338,172 @@
     "footerTagline": "Minimalist heavyweight hoodies designed in Lahore and crafted in Faisalabad, Pakistan.",
     "footerCopyright": "© 2026 ZORVIQUE Apparel Pvt. Designed in Lahore. Crafted in Faisalabad."
   },
-  "customers": [
+  "customers": [],
+  "wishlists": {},
+  "reviews": [],
+  "teamMembers": [
     {
-      "id": "cust-mx1wpkao-488648",
-      "email": "qa-1795960833135@zorvique.test",
-      "fullName": "Ayesha QA",
-      "salt": "0771f5f3ee6a7a4d66b9f9308b1eef8d",
-      "passwordHash": "f26f8b8a6a24db3cfa9369db29d192f875e859aae801f9bcdef4913de49a1306e52f47f0df731dce85be97cfc1d167edbcaee27a3661aa0069b0e9da095928a9",
-      "createdAt": "2026-11-29T14:00:33.792Z"
+      "id": "mgr-primary-default",
+      "email": "tempmails47001@gmail.com",
+      "name": "Store Manager",
+      "role": "manager",
+      "status": "active",
+      "salt": "81ee141be9c47169808299f32797f878",
+      "passwordHash": "2676ae704207dad1f2554fc13a45ed5c618b19ec327aa8ffbe14bef3552e4c1efc586df794e9779e9634bfe22804f29b75375508b8d5b94322ae024d99c367ef",
+      "invitedBy": "vfxsfxtool@gmail.com",
+      "invitedAt": "2026-12-07T18:43:32.850Z",
+      "joinedAt": "2026-12-07T18:43:32.850Z",
+      "tokenVersion": 1,
+      "lastActiveAt": "2026-12-07T19:02:42.812Z"
     }
   ],
-  "wishlists": {
-    "cust-mx1wpkao-488648": []
-  }
+  "adminSessions": [
+    {
+      "id": "sess-mxdmykqo-269aee49",
+      "memberId": "mgr-primary-default",
+      "email": "tempmails47001@gmail.com",
+      "role": "manager",
+      "tokenVersion": 1,
+      "createdAt": "2026-12-07T19:00:52.168Z",
+      "lastActiveAt": "2026-12-07T19:02:42.812Z",
+      "expiresAt": "2026-12-08T07:00:52.225Z",
+      "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/155.0.8059.12 Safari/537.36",
+      "revokedAt": "2026-12-07T19:02:42.812Z",
+      "disconnectedAt": "2026-12-07T19:02:42.812Z"
+    },
+    {
+      "id": "sess-mxdmtvul-0c152867",
+      "memberId": "owner",
+      "email": "vfxsfxtool@gmail.com",
+      "role": "owner",
+      "tokenVersion": 1,
+      "createdAt": "2026-12-07T18:57:13.341Z",
+      "lastActiveAt": "2026-12-07T18:59:54.630Z",
+      "expiresAt": "2026-12-08T06:57:13.341Z",
+      "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
+    },
+    {
+      "id": "sess-mxdmhj6z-6a8bdfca",
+      "memberId": "owner",
+      "email": "vfxsfxtool@gmail.com",
+      "role": "owner",
+      "tokenVersion": 1,
+      "createdAt": "2026-12-07T18:47:37.067Z",
+      "lastActiveAt": "2026-12-07T18:47:37.067Z",
+      "expiresAt": "2026-12-08T06:47:37.067Z",
+      "userAgent": "node"
+    },
+    {
+      "id": "sess-mxdmfmp3-039b0529",
+      "memberId": "mgr-primary-default",
+      "email": "tempmails47001@gmail.com",
+      "role": "manager",
+      "tokenVersion": 1,
+      "createdAt": "2026-12-07T18:46:08.220Z",
+      "lastActiveAt": "2026-12-07T18:46:42.217Z",
+      "expiresAt": "2026-12-08T06:46:08.295Z",
+      "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/155.0.8059.12 Safari/537.36",
+      "revokedAt": "2026-12-07T18:46:42.217Z",
+      "disconnectedAt": "2026-12-07T18:46:42.217Z"
+    },
+    {
+      "id": "sess-mxdlwym9-0f3d2066",
+      "memberId": "owner",
+      "email": "vfxsfxtool@gmail.com",
+      "role": "owner",
+      "tokenVersion": 1,
+      "createdAt": "2026-12-07T18:31:37.281Z",
+      "lastActiveAt": "2026-12-07T18:31:38.677Z",
+      "expiresAt": "2026-12-08T06:31:37.282Z",
+      "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
+    }
+  ],
+  "adminActivityLogs": [
+    {
+      "id": "log-mxdn0y7s-147c15",
+      "actorId": "mgr-primary-default",
+      "actorEmail": "tempmails47001@gmail.com",
+      "actorRole": "manager",
+      "action": "signed_out",
+      "targetType": "session",
+      "targetId": "sess-mxdmykqo-269aee49",
+      "summary": "Store Manager signed out",
+      "createdAt": "2026-12-07T19:02:43.000Z"
+    },
+    {
+      "id": "log-mxdmymdk-1c6853",
+      "actorId": "mgr-primary-default",
+      "actorEmail": "tempmails47001@gmail.com",
+      "actorRole": "manager",
+      "action": "viewed_orders",
+      "targetType": "order",
+      "summary": "Viewed customer orders list (9 orders)",
+      "createdAt": "2026-12-07T19:00:54.344Z"
+    },
+    {
+      "id": "log-mxdmykqp-d91233",
+      "actorId": "mgr-primary-default",
+      "actorEmail": "tempmails47001@gmail.com",
+      "actorRole": "manager",
+      "action": "signed_in",
+      "targetType": "session",
+      "targetId": "sess-mxdmykqo-269aee49",
+      "summary": "Store Manager signed into Manager Console",
+      "createdAt": "2026-12-07T19:00:52.225Z"
+    },
+    {
+      "id": "log-mxdmwk3p-16a2b2",
+      "actorId": "owner",
+      "actorEmail": "vfxsfxtool@gmail.com",
+      "actorRole": "owner",
+      "action": "updated_product",
+      "targetType": "product",
+      "targetId": "zrv-mx1uypxm",
+      "summary": "Updated product \"The Women's Stitched Fleece Printed Fleece Jacket\" (PKR 2900, stock 72)",
+      "createdAt": "2026-12-07T18:59:18.085Z"
+    },
+    {
+      "id": "log-mxdmhjd8-1f0bb6",
+      "actorId": "mgr-mxdmhj93-617d44",
+      "actorEmail": "direct.mgr.test@example.com",
+      "actorRole": "manager",
+      "action": "signed_in",
+      "targetType": "session",
+      "targetId": "sess-mxdmhjd8-2de440e8",
+      "summary": "QA Manager signed into Manager Console",
+      "createdAt": "2026-12-07T18:47:37.292Z"
+    },
+    {
+      "id": "log-mxdmgd0h-447c1c",
+      "actorId": "mgr-primary-default",
+      "actorEmail": "tempmails47001@gmail.com",
+      "actorRole": "manager",
+      "action": "signed_out",
+      "targetType": "session",
+      "targetId": "sess-mxdmfmp3-039b0529",
+      "summary": "Store Manager signed out",
+      "createdAt": "2026-12-07T18:46:42.401Z"
+    },
+    {
+      "id": "log-mxdmfo8v-105799",
+      "actorId": "mgr-primary-default",
+      "actorEmail": "tempmails47001@gmail.com",
+      "actorRole": "manager",
+      "action": "viewed_orders",
+      "targetType": "order",
+      "summary": "Viewed customer orders list (9 orders)",
+      "createdAt": "2026-12-07T18:46:10.303Z"
+    },
+    {
+      "id": "log-mxdmfmp3-89cfa2",
+      "actorId": "mgr-primary-default",
+      "actorEmail": "tempmails47001@gmail.com",
+      "actorRole": "manager",
+      "action": "signed_in",
+      "targetType": "session",
+      "targetId": "sess-mxdmfmp3-039b0529",
+      "summary": "Store Manager signed into Manager Console",
+      "createdAt": "2026-12-07T18:46:08.295Z"
+    }
+  ]
 }

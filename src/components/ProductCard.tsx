@@ -1,11 +1,12 @@
 import React from 'react';
 import { Heart, ShoppingBag } from 'lucide-react';
 import {
-  formatPKR,
+  formatProductWeight,
   getDefaultVariant,
   getEffectiveVariantPricing,
   getPrimaryProductImage,
   getTotalProductStock,
+  splitPKR,
 } from '../lib/commerce';
 import { HoodieProduct } from '../lib/types';
 import { SafeImage } from './SafeImage';
@@ -27,33 +28,41 @@ export const ProductCard: React.FC<ProductCardProps> = ({
   const leadImage = getPrimaryProductImage(product);
   const pricing = getEffectiveVariantPricing(product, leadVariant);
   const totalStock = getTotalProductStock(product);
+  const weightText = formatProductWeight(product);
+  const salePkr = splitPKR(pricing.pricePkr);
+  const comparePkr = pricing.compareAtPkr ? splitPKR(pricing.compareAtPkr) : null;
 
   return (
     <article className="group flex flex-col justify-between bg-[#EFEFEA] rounded-2xl p-5 transition-transform duration-200 hover:-translate-y-0.5 hover:shadow-[0_14px_34px_-16px_rgba(17,17,17,0.16)]">
-      {/* Top Row: Clean Unboxed Status Text + Tabular PKR Price */}
-      <div className="flex items-start justify-between gap-3 mb-3">
-        <div className="flex items-center gap-2 min-w-0">
+      {/* Top Row: Clean Unboxed Status Text + Stacked Non-Overlapping PKR Price */}
+      <div className="flex items-start justify-between gap-2.5 mb-3">
+        <div className="flex flex-wrap items-center gap-1.5 min-w-0 flex-1">
           <span className="text-[12px] font-medium text-[#52524E] leading-tight truncate">
             {totalStock <= 0
               ? 'Out of stock'
               : product.badge
                 ? product.badge
-                : `${product.gsm} GSM`}
+                : weightText || product.category}
           </span>
           {pricing.discountPct > 0 && (
-            <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-[#111111] text-[#F7F7F5] leading-none shrink-0">
+            <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-[#111111] text-[#F7F7F5] leading-none shrink-0 whitespace-nowrap">
               -{pricing.discountPct}%
             </span>
           )}
         </div>
-        <div className="text-right font-mono tabular-nums leading-tight shrink-0">
-          {pricing.compareAtPkr && (
-            <span className="text-[11px] text-[#8E8E87] line-through mr-2">
-              {formatPKR(pricing.compareAtPkr)}
+        <div
+          data-testid={`product-card-price-${product.id}`}
+          className="flex flex-col items-end gap-0.5 text-right font-mono tabular-nums leading-tight shrink-0"
+        >
+          {comparePkr && (
+            <span className="inline-flex items-baseline gap-1 whitespace-nowrap text-[11px] text-[#8E8E87] line-through">
+              <span>{comparePkr.currency}</span>
+              <span>{comparePkr.amount}</span>
             </span>
           )}
-          <span className="text-[14px] font-medium text-[#111111]">
-            {formatPKR(pricing.pricePkr)}
+          <span className="inline-flex items-baseline gap-1 whitespace-nowrap text-[14px] font-semibold text-[#111111]">
+            <span>{salePkr.currency}</span>
+            <span>{salePkr.amount}</span>
           </span>
         </div>
       </div>
@@ -105,7 +114,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({
               {product.name}
             </h3>
             <p className="text-[12px] text-[#6E6E68] truncate">
-              {product.category} · {product.gsm} GSM
+              {[product.category, weightText].filter(Boolean).join(' · ')}
             </p>
           </div>
 

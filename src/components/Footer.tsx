@@ -9,6 +9,7 @@ interface FooterProps {
   onNavigate: (page: ActivePage, sectionId?: string) => void;
   onExploreCategory: (category: HoodieCategory | 'All') => void;
   onOpenSizeGuide: () => void;
+  onSubscribed?: (email: string) => void;
 }
 
 export const Footer: React.FC<FooterProps> = ({
@@ -16,6 +17,7 @@ export const Footer: React.FC<FooterProps> = ({
   onNavigate,
   onExploreCategory,
   onOpenSizeGuide,
+  onSubscribed,
 }) => {
   const [email, setEmail] = useState('');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -39,6 +41,7 @@ export const Footer: React.FC<FooterProps> = ({
         return;
       }
       setStatusMessage('Subscribed for early access to small-batch drops.');
+      onSubscribed?.(String(data.email || email).trim().toLowerCase());
       setEmail('');
     } catch {
       setStatusMessage('Could not subscribe right now.');

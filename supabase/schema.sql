@@ -42,6 +42,7 @@ create table if not exists public.store_products (
   primary_image_url text,
   default_variant_id text,
   video_url text,
+  recommendations jsonb not null default '{"betterDealEnabled":true,"similarProductsEnabled":true,"betterDealProductIds":[],"similarProductIds":[]}'::jsonb,
   sort_order integer not null default 0,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
@@ -51,6 +52,7 @@ alter table public.store_products add column if not exists images jsonb not null
 alter table public.store_products add column if not exists videos jsonb not null default '[]'::jsonb;
 alter table public.store_products add column if not exists primary_image_url text;
 alter table public.store_products add column if not exists default_variant_id text;
+alter table public.store_products add column if not exists recommendations jsonb not null default '{"betterDealEnabled":true,"similarProductsEnabled":true,"betterDealProductIds":[],"similarProductIds":[]}'::jsonb;
 
 create index if not exists idx_store_products_collection on public.store_products (collection_id);
 create index if not exists idx_store_products_sort on public.store_products (sort_order);
@@ -114,6 +116,20 @@ create table if not exists public.product_videos (
   sort_order integer not null default 0,
   created_at timestamptz not null default now()
 );
+
+create table if not exists public.product_recommendations (
+  id text primary key,
+  product_id text not null references public.store_products(id) on delete cascade,
+  recommended_product_id text not null references public.store_products(id) on delete cascade,
+  section text not null check (section in ('better_deal', 'similar')),
+  sort_order integer not null default 0,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (product_id, section, recommended_product_id),
+  check (product_id <> recommended_product_id)
+);
+
+create index if not exists idx_product_recommendations_lookup on public.product_recommendations (product_id, section, sort_order);
 
 -- 3. Customer Orders (PKR)
 create table if not exists public.store_orders (
@@ -242,6 +258,7 @@ alter table public.product_variants enable row level security;
 alter table public.product_variant_sizes enable row level security;
 alter table public.product_images enable row level security;
 alter table public.product_videos enable row level security;
+alter table public.product_recommendations enable row level security;
 alter table public.store_orders enable row level security;
 alter table public.order_status_history enable row level security;
 alter table public.store_settings enable row level security;
@@ -288,6 +305,12 @@ create policy "Public read product_videos"
   for select
   using (true);
 
+drop policy if exists "Public read product_recommendations" on public.product_recommendations;
+create policy "Public read product_recommendations"
+  on public.product_recommendations
+  for select
+  using (true);
+
 drop policy if exists "Public read store_settings" on public.store_settings;
 create policy "Public read store_settings"
   on public.store_settings
@@ -316,3 +339,58 @@ create policy "Public read zorvique-media"
   on storage.objects
   for select
   using (bucket_id = 'zorvique-media');
+
+-- ============================================================
+-- 9. Secure Owner & Manager Access Control, Presence & Activity
+-- ============================================================
+create table if not exists public.admin_team_members (
+  id text primary key,
+  email text unique not null,
+  name text not null default 'Store Manager',
+  role text not null default 'manager' check (role in ('owner', 'manager')),
+  status text not null default 'pending' check (status in ('pending', 'active', 'deactivated', 'removed')),
+  supabase_user_id uuid,
+  salt text,
+  password_hash text,
+  invite_token_hash text,
+  invite_expires_at timestamptz,
+  invited_by text not null,
+  invited_at timestamptz not null default now(),
+  joined_at timestamptz,
+  last_active_at timestamptz,
+  token_version integer not null default 1 check (token_version >= 1),
+  revoked_at timestamptz,
+  revoked_by text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.admin_sessions (
+  id text primary key,
+  member_id text not null,
+  email text not null,
+  role text not null check (role in ('owner', 'manager')),
+  token_version integer not null default 1,
+  created_at timestamptz not null default now(),
+  last_active_at timestamptz not null default now(),
+  expires_at timestamptz not null,
+  disconnected_at timestamptz,
+  revoked_at timestamptz,
+  user_agent text
+);
+
+create table if not exists public.admin_activity_logs (
+  id text primary key,
+  actor_id text not null,
+  actor_email text not null,
+  actor_role text not null check (actor_role in ('owner', 'manager')),
+  action text not null,
+  target_type text,
+  target_id text,
+  summary text not null,
+  created_at timestamptz not null default now()
+);
+
+alter table public.admin_team_members enable row level security;
+alter table public.admin_sessions enable row level security;
+alter table public.admin_activity_logs enable row level security;

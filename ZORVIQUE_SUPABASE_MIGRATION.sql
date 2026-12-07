@@ -129,6 +129,9 @@ alter table public.store_orders
   add column if not exists threshold_min_subtotal_pkr integer;
 
 alter table public.store_orders
+  add column if not exists reward_snapshot jsonb;
+
+alter table public.store_orders
   add column if not exists tracking_token text;
 
 alter table public.store_orders
