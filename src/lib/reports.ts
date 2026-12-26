@@ -860,3 +860,124 @@ export function computeCustomerGrowthTrends(
     generatedAtIso: now.toISOString(),
   };
 }
+
+export interface LowStockRiskItem {
+  productId: string;
+  productName: string;
+  category: string;
+  totalStock: number;
+  pricePkr: number;
+  stockValuePkr: number;
+  status: 'out' | 'low';
+}
+
+export interface InventoryHealthSummary {
+  totalSkus: number;
+  activeSkus: number;
+  totalUnits: number;
+  totalStockValuePkr: number;
+  lowStockCount: number;
+  outOfStockCount: number;
+  lowStockProducts: LowStockRiskItem[];
+  paymentMix: {
+    codOrders: number;
+    digitalOrders: number;
+    codSharePct: number;
+    digitalSharePct: number;
+  };
+}
+
+function getEffectiveProductStockForReport(product: HoodieProduct): number {
+  if (Array.isArray(product.variants) && product.variants.length > 0) {
+    let hasVariantStock = false;
+    let sum = 0;
+    for (const v of product.variants) {
+      if (Array.isArray(v.sizeInventory) && v.sizeInventory.length > 0) {
+        hasVariantStock = true;
+        sum += v.sizeInventory.reduce(
+          (acc, s) => (s.available !== false ? acc + Math.max(0, Math.round(Number(s.stock) || 0)) : acc),
+          0
+        );
+      } else if (typeof v.stock === 'number' && Number.isFinite(v.stock)) {
+        hasVariantStock = true;
+        sum += Math.max(0, Math.round(v.stock));
+      }
+    }
+    if (hasVariantStock) return sum;
+  }
+  return Math.max(0, Math.round(Number(product.stock) || 0));
+}
+
+export function computeInventoryHealthSummary(
+  products: HoodieProduct[],
+  orders: OrderRecord[],
+  lowStockThreshold = 5
+): InventoryHealthSummary {
+  const safeThreshold = Math.max(1, Math.round(lowStockThreshold));
+  let totalUnits = 0;
+  let totalStockValuePkr = 0;
+  let lowStockCount = 0;
+  let outOfStockCount = 0;
+  let activeSkus = 0;
+  const riskItems: LowStockRiskItem[] = [];
+
+  for (const product of products || []) {
+    const stock = getEffectiveProductStockForReport(product);
+    const price = Math.max(0, Math.round(Number(product.pricePkr) || 0));
+    const stockVal = stock * price;
+    totalUnits += stock;
+    totalStockValuePkr += stockVal;
+    if ((product.status || 'Active') === 'Active') {
+      activeSkus += 1;
+    }
+
+    if (stock <= 0) {
+      outOfStockCount += 1;
+      riskItems.push({
+        productId: product.id,
+        productName: product.name,
+        category: product.category,
+        totalStock: 0,
+        pricePkr: price,
+        stockValuePkr: 0,
+        status: 'out',
+      });
+    } else if (stock < safeThreshold) {
+      lowStockCount += 1;
+      riskItems.push({
+        productId: product.id,
+        productName: product.name,
+        category: product.category,
+        totalStock: stock,
+        pricePkr: price,
+        stockValuePkr: stockVal,
+        status: 'low',
+      });
+    }
+  }
+
+  riskItems.sort((a, b) => a.totalStock - b.totalStock || b.pricePkr - a.pricePkr);
+
+  const nonCancelled = (orders || []).filter((o) => o.status !== 'Cancelled');
+  const codOrders = nonCancelled.filter((o) => o.customer?.paymentMethod === 'COD').length;
+  const digitalOrders = nonCancelled.length - codOrders;
+  const totalPaymentOrders = Math.max(1, nonCancelled.length);
+
+  return {
+    totalSkus: (products || []).length,
+    activeSkus,
+    totalUnits,
+    totalStockValuePkr,
+    lowStockCount,
+    outOfStockCount,
+    lowStockProducts: riskItems.slice(0, 8),
+    paymentMix: {
+      codOrders,
+      digitalOrders,
+      codSharePct: nonCancelled.length > 0 ? Math.round((codOrders / totalPaymentOrders) * 100) : 0,
+      digitalSharePct:
+        nonCancelled.length > 0 ? Math.round((digitalOrders / totalPaymentOrders) * 100) : 0,
+    },
+  };
+}
+

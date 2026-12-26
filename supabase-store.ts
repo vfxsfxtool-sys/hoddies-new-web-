@@ -19,6 +19,7 @@ import {
   AdminTeamMember,
   CartOrderRewardSnapshot,
   CustomerAccountRecord,
+  EmailCampaign,
   HeroCollection,
   HoodieProduct,
   ManagerStatus,
@@ -26,9 +27,11 @@ import {
   OrderStatusHistoryEntry,
   ProductRecommendationsConfig,
   ProductReview,
+  ProductStatus,
   ReviewStatus,
   StoreData,
   StoreSettings,
+  SubscriberRecord,
   WishlistItem,
 } from './src/lib/types';
 
@@ -88,6 +91,8 @@ interface ProductMediaMeta {
   weightValue?: number | null;
   weightUnit?: 'GSM' | 'g' | 'kg';
   recommendations?: ProductRecommendationsConfig;
+  status?: ProductStatus;
+  showOnStorefront?: boolean;
 }
 
 interface ProductRow {
@@ -120,6 +125,8 @@ interface ProductRow {
   primary_image_url?: string | null;
   default_variant_id?: string | null;
   recommendations?: ProductRecommendationsConfig | null;
+  status?: ProductStatus | null;
+  show_on_storefront?: boolean | null;
 }
 
 interface OrderMeta {
@@ -134,6 +141,8 @@ interface OrderMeta {
   discountedSubtotalPkr?: number;
   thresholdMinSubtotalPkr?: number;
   rewardSnapshot?: CartOrderRewardSnapshot;
+  assignedTo?: string;
+  internalNote?: string;
 }
 
 interface OrderRow {
@@ -265,6 +274,20 @@ function mapProductFromRow(row: ProductRow): HoodieProduct {
     ...(row.video_url ? { videoUrl: row.video_url } : {}),
     ...(videos ? { videos } : {}),
     ...(recommendations ? { recommendations } : {}),
+    status:
+      row.status === 'Draft' || row.status === 'Archived' || row.status === 'Active'
+        ? row.status
+        : mediaMeta?.status === 'Draft' ||
+            mediaMeta?.status === 'Archived' ||
+            mediaMeta?.status === 'Active'
+          ? mediaMeta.status
+          : 'Active',
+    showOnStorefront:
+      typeof row.show_on_storefront === 'boolean'
+        ? row.show_on_storefront
+        : typeof mediaMeta?.showOnStorefront === 'boolean'
+          ? mediaMeta.showOnStorefront
+          : true,
   };
 
   return {
@@ -294,6 +317,8 @@ function mapProductToRow(
     ...(prod.weightValue !== undefined ? { weightValue: prod.weightValue } : {}),
     ...(prod.weightUnit ? { weightUnit: prod.weightUnit } : {}),
     ...(sanitizedRec ? { recommendations: sanitizedRec } : {}),
+    ...(prod.status ? { status: prod.status } : {}),
+    ...(typeof prod.showOnStorefront === 'boolean' ? { showOnStorefront: prod.showOnStorefront } : {}),
   };
   const hasMediaMeta = Object.keys(mediaMeta).length > 0;
   const resolvedImages = Array.isArray(prod.images) ? prod.images : [];
@@ -341,6 +366,9 @@ function mapProductToRow(
               betterDealProductIds: [],
               similarProductIds: [],
             },
+          status:
+            prod.status === 'Draft' || prod.status === 'Archived' ? prod.status : 'Active',
+          show_on_storefront: prod.showOnStorefront !== false,
         }
       : {}),
   };
@@ -381,6 +409,8 @@ function mapOrderFromRow(row: OrderRow): OrderRecord {
     row.reward_snapshot && typeof row.reward_snapshot === 'object'
       ? row.reward_snapshot
       : _meta?.rewardSnapshot;
+  const assignedTo = typeof _meta?.assignedTo === 'string' ? _meta.assignedTo : undefined;
+  const internalNote = typeof _meta?.internalNote === 'string' ? _meta.internalNote : undefined;
 
   return {
     id: row.id,
@@ -405,6 +435,8 @@ function mapOrderFromRow(row: OrderRow): OrderRecord {
     ...(cancellationReason ? { cancellationReason } : {}),
     ...(stockRestored ? { stockRestored } : {}),
     ...(statusHistory ? { statusHistory } : {}),
+    ...(assignedTo ? { assignedTo } : {}),
+    ...(internalNote ? { internalNote } : {}),
   };
 }
 
@@ -424,6 +456,8 @@ function mapOrderToRow(order: OrderRecord, includeExtendedColumns = true): Order
       ? { thresholdMinSubtotalPkr: Math.round(order.thresholdMinSubtotalPkr) }
       : {}),
     ...(order.rewardSnapshot ? { rewardSnapshot: order.rewardSnapshot } : {}),
+    ...(order.assignedTo ? { assignedTo: order.assignedTo } : {}),
+    ...(order.internalNote ? { internalNote: order.internalNote } : {}),
     ...(Array.isArray(order.statusHistory) && order.statusHistory.length > 0
       ? { statusHistory: order.statusHistory }
       : {}),
@@ -571,24 +605,35 @@ export async function loadStoreFromSupabase(seedSource?: StoreData): Promise<Sto
         wishlists = grouped;
       }
       if (!revRes.error && Array.isArray(revRes.data)) {
-        reviews = revRes.data.map((row) => ({
-          id: String(row.id),
-          orderId: String(row.order_id),
-          orderNumber: String(row.order_number || ''),
-          productId: String(row.product_id),
-          productName: String(row.product_name || ''),
-          ...(row.variant_id ? { variantId: String(row.variant_id) } : {}),
-          ...(row.color_name ? { colorName: String(row.color_name) } : {}),
-          ...(row.size ? { size: String(row.size) } : {}),
-          customerName: String(row.customer_name || 'Verified Customer'),
-          rating: Math.max(1, Math.min(5, Math.round(Number(row.rating) || 5))),
-          comment: String(row.comment || ''),
-          status: (['pending', 'approved', 'rejected'].includes(String(row.status))
-            ? String(row.status)
-            : 'pending') as ReviewStatus,
-          createdAt: String(row.created_at || new Date().toISOString()),
-          ...(row.moderated_at ? { moderatedAt: String(row.moderated_at) } : {}),
-        }));
+        const seedReviewsById = new Map(
+          (Array.isArray(seedSource?.reviews) ? seedSource.reviews : []).map((sr) => [sr.id, sr])
+        );
+        reviews = revRes.data.map((row) => {
+          const seeded = seedReviewsById.get(String(row.id));
+          const rowPhotoUrls = Array.isArray(row.photo_urls)
+            ? row.photo_urls.filter((u: unknown): u is string => typeof u === 'string' && u.length > 0)
+            : seeded?.photoUrls;
+          return {
+            id: String(row.id),
+            orderId: String(row.order_id),
+            orderNumber: String(row.order_number || ''),
+            productId: String(row.product_id),
+            productName: String(row.product_name || ''),
+            ...(row.variant_id ? { variantId: String(row.variant_id) } : {}),
+            ...(row.color_name ? { colorName: String(row.color_name) } : {}),
+            ...(row.size ? { size: String(row.size) } : {}),
+            customerName: String(row.customer_name || 'Verified Customer'),
+            ...(row.title ? { title: String(row.title) } : seeded?.title ? { title: seeded.title } : {}),
+            rating: Math.max(1, Math.min(5, Math.round(Number(row.rating) || 5))),
+            comment: String(row.comment || ''),
+            status: (['pending', 'approved', 'rejected'].includes(String(row.status))
+              ? String(row.status)
+              : 'pending') as ReviewStatus,
+            ...(rowPhotoUrls && rowPhotoUrls.length > 0 ? { photoUrls: rowPhotoUrls } : {}),
+            createdAt: String(row.created_at || new Date().toISOString()),
+            ...(row.moderated_at ? { moderatedAt: String(row.moderated_at) } : {}),
+          };
+        });
       }
     } catch {
       // Tables may not exist yet before migration — fallback seamlessly to local store customers/wishlists/reviews
@@ -669,11 +714,75 @@ export async function loadStoreFromSupabase(seedSource?: StoreData): Promise<Sto
       // Tables may not exist yet before migration — fallback seamlessly to local store team state
     }
 
+    // Best-effort load rich subscriber records & email campaigns
+    let subscriberRecords: SubscriberRecord[] = Array.isArray(seedSource?.subscriberRecords)
+      ? [...seedSource.subscriberRecords]
+      : [];
+    let emailCampaigns: EmailCampaign[] = Array.isArray(seedSource?.emailCampaigns)
+      ? [...seedSource.emailCampaigns]
+      : [];
+    try {
+      const subRichRes = await client
+        .from('store_subscribers')
+        .select('email,status,source,subscribed_at,unsubscribed_at,consent_accepted,unsubscribe_token,created_at');
+      if (!subRichRes.error && Array.isArray(subRichRes.data)) {
+        subscriberRecords = subRichRes.data.map((row) => ({
+          email: String(row.email).toLowerCase(),
+          status: row.status === 'unsubscribed' ? 'unsubscribed' : 'subscribed',
+          source: (['popup', 'homepage', 'footer', 'admin', 'legacy'].includes(String(row.source))
+            ? String(row.source)
+            : 'legacy') as SubscriberRecord['source'],
+          subscribedAt: String(row.subscribed_at || row.created_at || new Date().toISOString()),
+          ...(row.unsubscribed_at ? { unsubscribedAt: String(row.unsubscribed_at) } : {}),
+          consentAccepted: row.consent_accepted !== false,
+          unsubscribeToken: String(row.unsubscribe_token || ''),
+        }));
+      }
+      const campRes = await client
+        .from('email_campaigns')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(100);
+      if (!campRes.error && Array.isArray(campRes.data)) {
+        emailCampaigns = campRes.data.map((row) => ({
+          id: String(row.id),
+          name: String(row.subject || 'Campaign'),
+          subject: String(row.subject),
+          ...(row.preview_text ? { preheader: String(row.preview_text) } : {}),
+          bodyText: String(row.body_text || ''),
+          ...(row.cta_label ? { ctaLabel: String(row.cta_label) } : {}),
+          ...(row.cta_url ? { ctaUrl: String(row.cta_url) } : {}),
+          ...(row.featured_product_id ? { featuredProductId: String(row.featured_product_id) } : {}),
+          audience: (['all_active', 'recent_30d', 'selected'].includes(String(row.audience))
+            ? String(row.audience)
+            : 'all_active') as EmailCampaign['audience'],
+          selectedEmails: Array.isArray(row.selected_emails)
+            ? row.selected_emails.map((e: unknown) => String(e).toLowerCase())
+            : [],
+          status: (['draft', 'scheduled', 'sending', 'sent', 'partial', 'failed'].includes(String(row.status))
+            ? String(row.status)
+            : 'draft') as EmailCampaign['status'],
+          ...(row.scheduled_at ? { scheduledAt: String(row.scheduled_at) } : {}),
+          ...(row.sent_at ? { sentAt: String(row.sent_at) } : {}),
+          createdAt: String(row.created_at || new Date().toISOString()),
+          recipientCount: Number(row.total_recipients) || 0,
+          deliveredCount: Number(row.sent_count) || 0,
+          failedCount: Number(row.failed_count) || 0,
+          ...(row.error_summary ? { lastError: String(row.error_summary) } : {}),
+          logs: Array.isArray(row.logs) ? row.logs : [],
+        }));
+      }
+    } catch {
+      // Tables/columns may not exist yet before migration
+    }
+
     return {
       products,
       collections,
       orders,
       subscribers,
+      subscriberRecords,
+      emailCampaigns,
       settings,
       customers,
       wishlists,
@@ -1211,25 +1320,32 @@ export async function upsertSupabaseReview(review: ProductReview): Promise<boole
   const client = getClient();
   if (!client) return false;
   try {
-    const { error } = await client.from('product_reviews').upsert(
-      {
-        id: review.id,
-        order_id: review.orderId,
-        order_number: review.orderNumber,
-        product_id: review.productId,
-        product_name: review.productName,
-        variant_id: review.variantId || null,
-        color_name: review.colorName || null,
-        size: review.size || null,
-        customer_name: review.customerName,
-        rating: Math.max(1, Math.min(5, Math.round(review.rating))),
-        comment: review.comment,
-        status: review.status,
-        created_at: review.createdAt,
-        moderated_at: review.moderatedAt || null,
-      },
-      { onConflict: 'id' }
-    );
+    const basePayload = {
+      id: review.id,
+      order_id: review.orderId,
+      order_number: review.orderNumber,
+      product_id: review.productId,
+      product_name: review.productName,
+      variant_id: review.variantId || null,
+      color_name: review.colorName || null,
+      size: review.size || null,
+      customer_name: review.customerName,
+      rating: Math.max(1, Math.min(5, Math.round(review.rating))),
+      comment: review.comment,
+      status: review.status,
+      created_at: review.createdAt,
+      moderated_at: review.moderatedAt || null,
+    };
+    const extPayload = {
+      ...basePayload,
+      title: review.title || null,
+      photo_urls: Array.isArray(review.photoUrls) ? review.photoUrls : [],
+    };
+    let { error } = await client.from('product_reviews').upsert(extPayload, { onConflict: 'id' });
+    if (error && isMissingColumnOrSchemaError(error.message)) {
+      const retry = await client.from('product_reviews').upsert(basePayload, { onConflict: 'id' });
+      error = retry.error;
+    }
     if (error) return false;
     return true;
   } catch {
@@ -1584,6 +1700,105 @@ export async function addSupabaseSubscriber(email: string): Promise<boolean> {
     return false;
   }
   return true;
+}
+
+export async function upsertSupabaseSubscriberRecord(record: SubscriberRecord): Promise<boolean> {
+  const client = getClient();
+  if (!client) return false;
+  try {
+    const { error } = await client.from('store_subscribers').upsert(
+      {
+        email: record.email.toLowerCase(),
+        status: record.status,
+        source: record.source,
+        subscribed_at: record.subscribedAt,
+        unsubscribed_at: record.unsubscribedAt || null,
+        consent_accepted: Boolean(record.consentAccepted),
+        unsubscribe_token: record.unsubscribeToken || null,
+      },
+      { onConflict: 'email' }
+    );
+    if (error && isMissingColumnOrSchemaError(error.message)) {
+      return addSupabaseSubscriber(record.email.toLowerCase());
+    }
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
+export async function deleteSupabaseSubscriber(email: string): Promise<boolean> {
+  const client = getClient();
+  if (!client) return false;
+  try {
+    const { error } = await client
+      .from('store_subscribers')
+      .delete()
+      .eq('email', email.toLowerCase());
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
+export async function upsertSupabaseEmailCampaign(campaign: EmailCampaign): Promise<boolean> {
+  const client = getClient();
+  if (!client) return false;
+  try {
+    const { error } = await client.from('email_campaigns').upsert(
+      {
+        id: campaign.id,
+        subject: campaign.subject,
+        preview_text: campaign.preheader || '',
+        body_text: campaign.bodyText,
+        cta_label: campaign.ctaLabel || null,
+        cta_url: campaign.ctaUrl || null,
+        featured_product_id: campaign.featuredProductId || null,
+        audience: campaign.audience,
+        selected_emails: campaign.selectedEmails || [],
+        status: campaign.status,
+        scheduled_at: campaign.scheduledAt || null,
+        sent_at: campaign.sentAt || null,
+        created_at: campaign.createdAt,
+        updated_at: new Date().toISOString(),
+        created_by: 'owner',
+        total_recipients: campaign.recipientCount,
+        sent_count: campaign.deliveredCount,
+        failed_count: campaign.failedCount,
+        provider_name: 'server',
+        error_summary: campaign.lastError || null,
+        logs: campaign.logs || [],
+      },
+      { onConflict: 'id' }
+    );
+    if (error) return false;
+    if (Array.isArray(campaign.logs) && campaign.logs.length > 0) {
+      const logRows = campaign.logs.map((entry, idx) => ({
+        id: `${campaign.id}::${idx}::${entry.email.replace(/[^a-z0-9]/gi, '_')}`,
+        campaign_id: campaign.id,
+        email: entry.email,
+        status: entry.status,
+        provider_message_id: entry.messageId || null,
+        error: entry.error || null,
+        sent_at: entry.at,
+      }));
+      await client.from('email_campaign_logs').upsert(logRows, { onConflict: 'id' });
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function deleteSupabaseEmailCampaign(campaignId: string): Promise<boolean> {
+  const client = getClient();
+  if (!client) return false;
+  try {
+    const { error } = await client.from('email_campaigns').delete().eq('id', campaignId);
+    return !error;
+  } catch {
+    return false;
+  }
 }
 
 export async function uploadMediaToSupabase(

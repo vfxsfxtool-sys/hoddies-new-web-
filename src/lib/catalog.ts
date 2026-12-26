@@ -1,4 +1,10 @@
 import { HeroCollection, HoodieProduct, OrderRecord, StoreSettings } from './types';
+import {
+  DEFAULT_ANNOUNCEMENT_BAR,
+  DEFAULT_NAV_MENU,
+  DEFAULT_NEWSLETTER_POPUP,
+  DEFAULT_SOCIAL_PROOF,
+} from './marketing';
 
 export const CAMPAIGN_IMAGES = {
   lahoreStreet: '/src/assets/images/lifestyle_lahore_street_1795369648656.jpg',
@@ -18,8 +24,12 @@ export const DEFAULT_STORE_SETTINGS: StoreSettings = {
   heroOriginLine1: 'Designed in Lahore.',
   heroOriginLine2: 'Crafted in Faisalabad.',
   heroAutoRotate: false,
-  announcementActive: false,
+  announcementActive: true,
   announcementText: 'Free shipping over PKR 12,000 · Cash on Delivery & JazzCash/Easypaisa nationwide',
+  announcementBar: DEFAULT_ANNOUNCEMENT_BAR,
+  newsletterPopup: DEFAULT_NEWSLETTER_POPUP,
+  socialProof: DEFAULT_SOCIAL_PROOF,
+  navigationMenu: DEFAULT_NAV_MENU,
   showBrandStatement: true,
   showNewArrivals: true,
   showCollectionsCampaign: true,
@@ -68,6 +78,18 @@ export const DEFAULT_STORE_SETTINGS: StoreSettings = {
   paymentAccountHolder: 'MUHAMMAD IQBAL',
   paymentAccountNumber: '03084540977',
   whatsappNumber: '923084540977',
+  whatsappOrderTemplates: {
+    Pending:
+      'Assalam-o-Alaikum {customerName}! This is {brandName}. We received your order #{orderNumber} ({items}) for {total}. Please reply YES to confirm dispatch to {city}.',
+    Confirmed:
+      'Assalam-o-Alaikum {customerName}! Great news — your {brandName} order #{orderNumber} ({total}) is confirmed and being QC-packed at our Faisalabad studio for {city}.',
+    Dispatched:
+      'Assalam-o-Alaikum {customerName}! Your {brandName} parcel #{orderNumber} is dispatched to {city} ({address}). Total payable ({paymentMethod}): {total}.',
+    Delivered:
+      'Assalam-o-Alaikum {customerName}! Your {brandName} order #{orderNumber} has been delivered. Hope the heavyweight fleece fits perfectly — let us know if you need a size swap.',
+    Cancelled:
+      'Assalam-o-Alaikum {customerName}, your {brandName} order #{orderNumber} has been cancelled as requested. Message us anytime if you would like to reorder.',
+  },
   supportHours: 'Mon to Sat, 10 am to 7 pm PKT',
   footerTagline:
     'Minimalist heavyweight hoodies designed in Lahore and crafted in Faisalabad, Pakistan.',

@@ -53,6 +53,8 @@ export interface ProductRecommendationsConfig {
   similarProductIds?: string[];
 }
 
+export type ProductStatus = 'Active' | 'Draft' | 'Archived';
+
 export interface HoodieProduct {
   id: string;
   slug: string;
@@ -60,6 +62,8 @@ export interface HoodieProduct {
   heroWord: string;
   category: HoodieCategory;
   collectionId?: string;
+  status?: ProductStatus;
+  showOnStorefront?: boolean;
   pricePkr: number;
   compareAtPkr?: number;
   gsm: number;
@@ -173,7 +177,24 @@ export interface OrderRecord {
   cancellationReason?: string;
   stockRestored?: boolean;
   statusHistory?: OrderStatusHistoryEntry[];
+  assignedTo?: string;
+  internalNote?: string;
 }
+
+export interface SavedDeliveryAddress {
+  id: string;
+  label: string;
+  fullName: string;
+  phone: string;
+  email: string;
+  city: string;
+  address: string;
+  postalCode: string;
+  isDefault?: boolean;
+  updatedAt: string;
+}
+
+export type WhatsappOrderTemplates = Record<OrderStatus, string>;
 
 export interface StoreSettings {
   brandName: string;
@@ -182,6 +203,10 @@ export interface StoreSettings {
   heroAutoRotate: boolean;
   announcementActive: boolean;
   announcementText: string;
+  announcementBar?: AnnouncementBarSettings;
+  newsletterPopup?: NewsletterPopupSettings;
+  socialProof?: SocialProofSettings;
+  navigationMenu?: NavMenuItem[];
   showBrandStatement: boolean;
   showNewArrivals: boolean;
   showCollectionsCampaign: boolean;
@@ -226,9 +251,184 @@ export interface StoreSettings {
   paymentAccountHolder: string;
   paymentAccountNumber: string;
   whatsappNumber: string;
+  whatsappOrderTemplates?: Partial<WhatsappOrderTemplates>;
   supportHours: string;
   footerTagline: string;
   footerCopyright: string;
+}
+
+export type DeviceVisibility = 'both' | 'mobile' | 'desktop';
+
+export interface AnnouncementMessageItem {
+  id: string;
+  text: string;
+  icon?: string;
+  linkUrl?: string;
+  enabled: boolean;
+}
+
+export type AnnouncementDirection = 'left' | 'right' | 'up' | 'down';
+
+export interface AnnouncementBarSettings {
+  enabled: boolean;
+  visible: boolean;
+  messages: AnnouncementMessageItem[];
+  direction: AnnouncementDirection;
+  speedSeconds: number;
+  backgroundColor: string;
+  textColor: string;
+  fontSizePx: number;
+  fontWeight: '400' | '500' | '600' | '700';
+  startDate?: string;
+  endDate?: string;
+  visibility: DeviceVisibility;
+  dismissible?: boolean;
+}
+
+export type PopupFrequencyRule =
+  | 'once_per_session'
+  | 'once_per_day'
+  | 'once_per_week'
+  | 'always';
+
+export interface NewsletterPopupSettings {
+  enabled: boolean;
+  delaySeconds: number;
+  frequency: PopupFrequencyRule;
+  visibility: DeviceVisibility;
+  heading: string;
+  description: string;
+  imageUrl?: string;
+  backgroundColor: string;
+  textColor: string;
+  accentColor: string;
+  buttonText: string;
+  inputPlaceholder: string;
+  closeLabel: string;
+  privacyText: string;
+}
+
+export type SocialProofMode =
+  | 'verified_only'
+  | 'verified_with_promo_fallback'
+  | 'promo_only';
+
+export type SocialProofPosition = 'bottom-left' | 'bottom-right';
+
+export type SocialProofAnimation = 'slide' | 'fade' | 'rise';
+
+export type SocialProofTimeAgoMode = 'random_minutes' | 'order_timestamp';
+
+export interface SocialProofSettings {
+  enabled: boolean;
+  mode: SocialProofMode;
+  position: SocialProofPosition;
+  animation: SocialProofAnimation;
+  visibility: DeviceVisibility;
+  intervalSeconds?: number;
+  minIntervalSeconds: number;
+  maxIntervalSeconds: number;
+  intervalMinutes?: number;
+  sequentialRotation?: boolean;
+  displayDurationSeconds: number;
+  maxOrderAgeHours: number;
+  timeAgoMode?: SocialProofTimeAgoMode;
+  displayTimeMinutes?: number[];
+  rotateCitiesRandomly?: boolean;
+  approvedCities: string[];
+  promoTemplates: string[];
+  verifiedPrefix?: string;
+  promoPrefix?: string;
+  showEyeIcon?: boolean;
+  showTimeAndCity?: boolean;
+  backgroundColor?: string;
+  textColor?: string;
+  accentColor?: string;
+}
+
+export type NavMenuItemType = 'page' | 'section' | 'category' | 'url';
+
+export interface NavMenuItem {
+  id: string;
+  label: string;
+  type: NavMenuItemType;
+  target: string;
+  enabled: boolean;
+  subtitle?: string;
+}
+
+export type SubscriberStatus = 'subscribed' | 'unsubscribed';
+
+export type SubscriberSource = 'popup' | 'homepage' | 'footer' | 'admin' | 'legacy';
+
+export interface SubscriberRecord {
+  email: string;
+  status: SubscriberStatus;
+  source: SubscriberSource;
+  subscribedAt: string;
+  unsubscribedAt?: string;
+  consentAccepted: boolean;
+  unsubscribeToken: string;
+}
+
+export type EmailCampaignAudience = 'all_active' | 'recent_30d' | 'selected';
+
+export type EmailCampaignStatus =
+  | 'draft'
+  | 'scheduled'
+  | 'sending'
+  | 'sent'
+  | 'partial'
+  | 'failed';
+
+export interface EmailCampaignRecipientLog {
+  email: string;
+  status: 'sent' | 'failed';
+  messageId?: string;
+  error?: string;
+  at: string;
+}
+
+export interface EmailCampaign {
+  id: string;
+  name: string;
+  subject: string;
+  preheader?: string;
+  bodyText: string;
+  ctaLabel?: string;
+  ctaUrl?: string;
+  featuredProductId?: string;
+  audience: EmailCampaignAudience;
+  selectedEmails?: string[];
+  status: EmailCampaignStatus;
+  scheduledAt?: string;
+  createdAt: string;
+  sentAt?: string;
+  recipientCount: number;
+  deliveredCount: number;
+  failedCount: number;
+  lastError?: string;
+  logs: EmailCampaignRecipientLog[];
+}
+
+export interface EmailProviderStatus {
+  configured: boolean;
+  provider: 'resend' | 'sendgrid' | 'none';
+  fromEmail: string;
+  missingEnvVars: string[];
+  setupHint: string;
+}
+
+export interface PublicSocialProofEvent {
+  id: string;
+  kind: 'verified_purchase' | 'promo';
+  label: string;
+  productId: string;
+  productName: string;
+  productImageUrl: string;
+  city: string;
+  timestampIso?: string;
+  timeAgoLabel: string;
 }
 
 export interface AdminAuthRecord {
@@ -374,9 +574,13 @@ export interface ProductReview {
   colorName?: string;
   size?: HoodieSize;
   customerName: string;
+  title?: string;
   rating: number;
   comment: string;
   status: ReviewStatus;
+  verified?: boolean;
+  isAdminCreated?: boolean;
+  photoUrls?: string[];
   createdAt: string;
   moderatedAt?: string;
 }
@@ -386,6 +590,8 @@ export interface StoreData {
   collections: HeroCollection[];
   orders: OrderRecord[];
   subscribers: string[];
+  subscriberRecords?: SubscriberRecord[];
+  emailCampaigns?: EmailCampaign[];
   settings?: StoreSettings;
   adminAuth?: AdminAuthRecord;
   customers?: CustomerAccountRecord[];

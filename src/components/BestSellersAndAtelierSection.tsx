@@ -1,7 +1,9 @@
-import React from 'react';
+import React, { useMemo, useState } from 'react';
 import { CAMPAIGN_IMAGES, DEFAULT_STORE_SETTINGS } from '../lib/catalog';
 import { formatPKR } from '../lib/commerce';
+import { getStorefrontVisibleProducts, ProductReviewStat } from '../lib/marketing';
 import { HoodieProduct, StoreSettings } from '../lib/types';
+import { MasonryProductGrid } from './MasonryProductGrid';
 import { ProductCard } from './ProductCard';
 import { SafeImage } from './SafeImage';
 
@@ -9,6 +11,7 @@ interface BestSellersAndAtelierSectionProps {
   hoodies: HoodieProduct[];
   settings?: StoreSettings;
   wishlistIds?: Set<string>;
+  reviewStats?: Record<string, ProductReviewStat>;
   onToggleWishlist?: (product: HoodieProduct) => void;
   onSelectProduct: (product: HoodieProduct) => void;
   onSeeAll: () => void;
@@ -18,12 +21,20 @@ export const BestSellersAndAtelierSection: React.FC<BestSellersAndAtelierSection
   hoodies,
   settings = DEFAULT_STORE_SETTINGS,
   wishlistIds,
+  reviewStats,
   onToggleWishlist,
   onSelectProduct,
   onSeeAll,
 }) => {
-  const bestSellers = hoodies.filter((h) => h.isBestSeller);
-  const displayGrid = (bestSellers.length >= 4 ? bestSellers : hoodies).slice(0, 8);
+  const [showAll, setShowAll] = useState(false);
+
+  const visibleCatalog = useMemo(() => getStorefrontVisibleProducts(hoodies), [hoodies]);
+  const fullList = useMemo(() => {
+    const bestSellers = visibleCatalog.filter((h) => h.isBestSeller);
+    return bestSellers.length >= 2 ? bestSellers : visibleCatalog;
+  }, [visibleCatalog]);
+
+  const displayGrid = showAll ? fullList : fullList.slice(0, 8);
 
   const tickerItems = [
     { label: `FREE SHIPPING OVER ${formatPKR(settings.freeShippingThresholdPkr)}`, img: CAMPAIGN_IMAGES.koraChalk },
@@ -36,22 +47,23 @@ export const BestSellersAndAtelierSection: React.FC<BestSellersAndAtelierSection
   return (
     <>
       {/* Best Sellers Grid */}
-      {settings.showBestSellers && (
+      {settings.showBestSellers && displayGrid.length > 0 && (
         <section
+          id="best-sellers"
           aria-labelledby="best-sellers-heading"
-          className="w-full bg-[#F7F7F5] py-16 md:py-20 px-5 md:px-10 border-t border-[#E5E5DF]"
+          className="w-full bg-[#F7F7F5] py-12 sm:py-16 md:py-20 px-3 sm:px-5 md:px-10 border-t border-[#E5E5DF] overflow-x-clip"
         >
           <div className="max-w-[1440px] mx-auto">
-            <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-10">
+            <div className="flex flex-col md:flex-row md:items-end justify-between gap-3 sm:gap-4 mb-8 sm:mb-10 px-1 sm:px-0">
               <h2
                 id="best-sellers-heading"
-                className="font-display font-bold uppercase tracking-[-0.03em] leading-none text-[clamp(2.25rem,4.5vw,3.5rem)]"
+                className="font-display font-bold uppercase tracking-[-0.03em] leading-none text-[clamp(2rem,4.5vw,3.5rem)]"
               >
                 <span className="text-[#111111]">BEST </span>
                 <span className="text-[#A8A8A0]">SELLERS</span>
               </h2>
               <div className="flex flex-col md:items-end gap-1">
-                <p className="text-[14px] text-[#52524E]">
+                <p className="text-[13px] sm:text-[14px] text-[#52524E]">
                   {settings.bestSellersSubtitle}
                 </p>
                 <button
@@ -64,17 +76,32 @@ export const BestSellersAndAtelierSection: React.FC<BestSellersAndAtelierSection
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5 md:gap-6">
-              {displayGrid.map((product) => (
+            <MasonryProductGrid
+              testId="best-sellers-grid"
+              items={displayGrid}
+              getKey={(product) => product.id}
+              renderItem={(product) => (
                 <ProductCard
-                  key={product.id}
                   product={product}
                   wishlisted={wishlistIds?.has(product.id) ?? false}
+                  reviewStat={reviewStats?.[product.id]}
                   onToggleWishlist={onToggleWishlist}
                   onSelect={onSelectProduct}
                 />
-              ))}
-            </div>
+              )}
+            />
+
+            {fullList.length > 8 && (
+              <div className="flex justify-center mt-8">
+                <button
+                  type="button"
+                  onClick={() => setShowAll((prev) => !prev)}
+                  className="px-6 py-2.5 text-[13px] font-semibold rounded-full border border-[#111111] text-[#111111] hover:bg-[#111111] hover:text-[#F7F7F5] transition-colors"
+                >
+                  {showAll ? 'Show Less' : `Load All (${fullList.length})`}
+                </button>
+              </div>
+            )}
           </div>
         </section>
       )}

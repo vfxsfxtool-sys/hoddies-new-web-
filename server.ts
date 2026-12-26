@@ -25,10 +25,12 @@ import {
   normalizeSizeLabel,
   normalizeStoreSettings,
   normalizeVariant,
+  normalizeWhatsappOrderTemplates,
   phonesMatch,
   restoreOrderStockOnce,
   sanitizeOrderForTracking,
   sanitizeProductRecommendationsConfig,
+  sanitizeReviewPhotoUrls,
   validateAndApplyOrderStock,
   validatePakistanCheckout,
   validateProductReviewInput,
@@ -47,6 +49,22 @@ import {
   ONLINE_TIMEOUT_MS,
 } from './src/lib/team';
 import {
+  buildPromoSocialProofEvents,
+  buildVerifiedSocialProofEvents,
+  getStorefrontVisibleProducts,
+  normalizeAnnouncementBarSettings,
+  normalizeNewsletterPopupSettings,
+  normalizeProductStatus,
+  normalizeSocialProofSettings,
+  sanitizeSafeUrl,
+} from './src/lib/marketing';
+import {
+  escapeHtml,
+  getEmailProviderStatus,
+  renderCampaignEmail,
+  sendTransactionalEmail,
+} from './server/email-provider';
+import {
   AdminActivityLogEntry,
   AdminRole,
   AdminSessionPrincipal,
@@ -55,6 +73,9 @@ import {
   CartRewardMilestone,
   CustomerAccountRecord,
   CustomerUser,
+  EmailCampaign,
+  EmailCampaignAudience,
+  EmailCampaignRecipientLog,
   HeroCollection,
   HoodieProduct,
   HoodieVariant,
@@ -65,13 +86,16 @@ import {
   ReviewStatus,
   StoreData,
   StoreSettings,
+  SubscriberRecord,
+  SubscriberSource,
   WishlistItem,
 } from './src/lib/types';
 import {
-  addSupabaseSubscriber,
   checkSupabaseHealth,
+  deleteSupabaseEmailCampaign,
   deleteSupabaseProduct,
   deleteSupabaseReview,
+  deleteSupabaseSubscriber,
   deleteSupabaseWishlistItem,
   getSupabaseUserByAccessToken,
   insertSupabaseActivityLog,
@@ -91,9 +115,11 @@ import {
   upsertSupabaseCollection,
   upsertSupabaseCustomer,
   upsertSupabaseDirectManagerUser,
+  upsertSupabaseEmailCampaign,
   upsertSupabaseProduct,
   upsertSupabaseReview,
   upsertSupabaseSettings,
+  upsertSupabaseSubscriberRecord,
   upsertSupabaseTeamMember,
   upsertSupabaseWishlistItem,
   verifySupabaseUserPassword,
@@ -537,6 +563,10 @@ function loadStore(): StoreData {
           collections,
           orders: parsed.orders,
           subscribers: Array.isArray(parsed.subscribers) ? parsed.subscribers : [],
+          subscriberRecords: Array.isArray(parsed.subscriberRecords)
+            ? parsed.subscriberRecords
+            : [],
+          emailCampaigns: Array.isArray(parsed.emailCampaigns) ? parsed.emailCampaigns : [],
           settings,
           customers: Array.isArray(parsed.customers) ? parsed.customers : [],
           wishlists:
@@ -563,6 +593,8 @@ function loadStore(): StoreData {
     collections: INITIAL_COLLECTIONS,
     orders: INITIAL_ORDERS,
     subscribers: [],
+    subscriberRecords: [],
+    emailCampaigns: [],
     settings: { ...DEFAULT_STORE_SETTINGS },
     customers: [],
     wishlists: {},
@@ -584,11 +616,30 @@ function saveStore(store: StoreData): void {
 
 async function loadActiveStore(): Promise<StoreData> {
   const localStore = loadStore();
-  if (!isSupabaseConfigured()) {
-    return localStore;
+  const active = isSupabaseConfigured()
+    ? (await loadStoreFromSupabase(localStore)) || localStore
+    : localStore;
+
+  const bar = active.settings?.announcementBar;
+  if (bar && String(bar.backgroundColor || '').toUpperCase() === '#1A1D65') {
+    const baseSettings = normalizeStoreSettings(active.settings, DEFAULT_STORE_SETTINGS);
+    const migratedSettings: StoreSettings = {
+      ...baseSettings,
+      announcementBar: {
+        ...bar,
+        backgroundColor: '#0A0A0A',
+        textColor: '#FFFFFF',
+      },
+    };
+    active.settings = migratedSettings;
+    if (isSupabaseConfigured()) {
+      void upsertSupabaseSettings(migratedSettings);
+    } else {
+      saveStore(active);
+    }
   }
-  const remoteStore = await loadStoreFromSupabase(localStore);
-  return remoteStore || localStore;
+
+  return active;
 }
 
 async function startServer() {
@@ -675,6 +726,89 @@ async function startServer() {
             summary: `Uploaded product ${mimeType.startsWith('video/') ? 'video' : 'photo'} (${fileName})`,
           });
           broadcastOwnerEvent('presence', { memberId: auth.principal.memberId, reason: 'activity' });
+        }
+
+        res.status(201).json({ url: finalUrl });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  // Scoped customer review photo upload (verified buyers only, image MIME <= 6MB)
+  app.post(
+    '/api/reviews/upload',
+    express.json({ limit: '10mb' }),
+    async (req, res, next) => {
+      try {
+        const orderId = String(req.body?.orderId || '').trim();
+        const orderNumber = String(req.body?.orderNumber || '').trim();
+        const trackingToken = String(req.body?.trackingToken || '').trim();
+        const phone = String(req.body?.phone || '').trim();
+        const mimeType = String(req.body?.mimeType || '').trim().toLowerCase();
+        const rawData = String(req.body?.dataBase64 || '').trim();
+
+        const allowedPhotoMime: Record<string, string> = {
+          'image/jpeg': '.jpg',
+          'image/jpg': '.jpg',
+          'image/png': '.png',
+          'image/webp': '.webp',
+        };
+        const ext = allowedPhotoMime[mimeType];
+        if (!ext) {
+          res.status(400).json({ error: 'Only JPG, PNG, or WebP images are supported for review photos.' });
+          return;
+        }
+        if (!orderId && !orderNumber) {
+          res.status(400).json({ error: 'Verified order reference is required.' });
+          return;
+        }
+
+        const store = await loadActiveStore();
+        const order = store.orders.find((o) => {
+          if (orderId && o.id === orderId) return true;
+          if (orderNumber && o.orderNumber.toLowerCase() === orderNumber.toLowerCase()) return true;
+          return false;
+        });
+        if (!order) {
+          res.status(404).json({ error: 'Order not found.' });
+          return;
+        }
+        const authorizedByToken = Boolean(
+          trackingToken && order.trackingToken && safeEqualToken(trackingToken, order.trackingToken)
+        );
+        const authorizedByPhone = Boolean(
+          phone && order.customer?.phone && phonesMatch(phone, order.customer.phone)
+        );
+        if (!authorizedByToken && !authorizedByPhone) {
+          res.status(403).json({ error: 'Order verification failed.' });
+          return;
+        }
+
+        if (!rawData) {
+          res.status(400).json({ error: 'Empty image payload.' });
+          return;
+        }
+        const base64Body = rawData.includes(',') ? rawData.split(',')[1] : rawData;
+        const buffer = Buffer.from(base64Body, 'base64');
+        if (buffer.length === 0 || buffer.length > 6 * 1024 * 1024) {
+          res.status(400).json({ error: 'Review photo must be non-empty and under 6 MB.' });
+          return;
+        }
+
+        const fileName = `zrv-rev-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}${ext}`;
+        let finalUrl: string | null = null;
+        if (isSupabaseConfigured()) {
+          finalUrl = await uploadMediaToSupabase(fileName, buffer, mimeType);
+        }
+        if (!finalUrl) {
+          const targetPath = path.resolve(UPLOADS_DIR, fileName);
+          if (!targetPath.startsWith(UPLOADS_DIR + path.sep)) {
+            res.status(400).json({ error: 'Invalid upload destination.' });
+            return;
+          }
+          fs.writeFileSync(targetPath, buffer);
+          finalUrl = `/uploads/${fileName}`;
         }
 
         res.status(201).json({ url: finalUrl });
@@ -2081,8 +2215,23 @@ async function startServer() {
         ? { heroOriginLine2: String(body.heroOriginLine2).trim().slice(0, 80) || current.heroOriginLine2 }
         : {}),
       ...(body.heroAutoRotate !== undefined ? { heroAutoRotate: Boolean(body.heroAutoRotate) } : {}),
-      ...(body.announcementActive !== undefined
-        ? { announcementActive: Boolean(body.announcementActive) }
+      ...(body.announcementActive !== undefined && body.announcementBar === undefined
+        ? (() => {
+            const nextEnabled = Boolean(body.announcementActive);
+            const baseBar = normalizeAnnouncementBarSettings(
+              current.announcementBar,
+              nextEnabled,
+              current.announcementText
+            );
+            return {
+              announcementActive: nextEnabled,
+              announcementBar: {
+                ...baseBar,
+                enabled: nextEnabled,
+                visible: true,
+              },
+            };
+          })()
         : {}),
       ...(body.announcementText !== undefined
         ? { announcementText: String(body.announcementText).trim().slice(0, 180) }
@@ -2235,6 +2384,14 @@ async function startServer() {
               String(body.whatsappNumber).replace(/[^\d]/g, '').slice(0, 15) || current.whatsappNumber,
           }
         : {}),
+      ...(body.whatsappOrderTemplates !== undefined
+        ? {
+            whatsappOrderTemplates: normalizeWhatsappOrderTemplates({
+              ...(current.whatsappOrderTemplates || {}),
+              ...(body.whatsappOrderTemplates || {}),
+            }),
+          }
+        : {}),
       ...(body.supportHours !== undefined
         ? { supportHours: String(body.supportHours).trim().slice(0, 80) || current.supportHours }
         : {}),
@@ -2244,12 +2401,35 @@ async function startServer() {
       ...(body.footerCopyright !== undefined
         ? { footerCopyright: String(body.footerCopyright).trim().slice(0, 160) || current.footerCopyright }
         : {}),
+      ...(body.announcementBar !== undefined
+        ? (() => {
+            const nextBar = normalizeAnnouncementBarSettings(body.announcementBar);
+            const firstActive = nextBar.messages.find((m) => m.enabled && m.text.trim());
+            return {
+              announcementBar: nextBar,
+              announcementActive: nextBar.enabled,
+              ...(firstActive ? { announcementText: firstActive.text.slice(0, 160) } : {}),
+            };
+          })()
+        : {}),
+      ...(body.newsletterPopup !== undefined
+        ? { newsletterPopup: normalizeNewsletterPopupSettings(body.newsletterPopup) }
+        : {}),
+      ...(body.socialProof !== undefined
+        ? { socialProof: normalizeSocialProofSettings(body.socialProof) }
+        : {}),
     };
 
       const normalizedUpdated = normalizeStoreSettings(updated, DEFAULT_STORE_SETTINGS);
+      const supabaseSaved = await upsertSupabaseSettings(normalizedUpdated);
+      if (isSupabaseConfigured() && !supabaseSaved) {
+        res.status(502).json({
+          error: 'Could not save settings to the database. Please try again.',
+        });
+        return;
+      }
       store.settings = normalizedUpdated;
       saveStore(store);
-      await upsertSupabaseSettings(normalizedUpdated);
       res.json({ settings: normalizedUpdated });
     } catch (err) {
       next(err);
@@ -2348,10 +2528,18 @@ async function startServer() {
     }
   });
 
-  app.get('/api/products', async (_req, res, next) => {
+  app.get('/api/products', async (req, res, next) => {
     try {
       const store = await loadActiveStore();
-      res.json({ products: store.products });
+      const wantsAll = req.query.includeAll === '1';
+      if (wantsAll) {
+        const auth = await authenticateAdminSession(extractBearerToken(req.headers.authorization));
+        if (auth) {
+          res.json({ products: store.products });
+          return;
+        }
+      }
+      res.json({ products: getStorefrontVisibleProducts(store.products) });
     } catch (err) {
       next(err);
     }
@@ -2539,6 +2727,8 @@ async function startServer() {
           shrinkage: specsShrinkage,
         },
         variants: normalizedVariants,
+        status: normalizeProductStatus(body.status),
+        showOnStorefront: body.showOnStorefront !== false,
       };
 
       const newProduct: HoodieProduct = {
@@ -2750,6 +2940,14 @@ async function startServer() {
           : current.recommendations
             ? { recommendations: current.recommendations }
             : {}),
+        status:
+          updates.status !== undefined
+            ? normalizeProductStatus(updates.status)
+            : normalizeProductStatus(current.status),
+        showOnStorefront:
+          updates.showOnStorefront !== undefined
+            ? Boolean(updates.showOnStorefront)
+            : current.showOnStorefront !== false,
       };
 
       const updated: HoodieProduct = {
@@ -2808,6 +3006,102 @@ async function startServer() {
       }
       await deleteSupabaseProduct(id);
       res.json({ deletedId: id });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.patch('/api/admin/products/bulk-stock', requireAdminOrManager, async (req, res, next) => {
+    try {
+      const adjustments = Array.isArray(req.body?.adjustments)
+        ? (req.body.adjustments as Array<{
+            productId?: string;
+            stockDelta?: number;
+            stockSet?: number;
+          }>)
+        : [];
+      if (adjustments.length === 0) {
+        res.status(400).json({ error: 'Provide at least one product stock adjustment.' });
+        return;
+      }
+
+      const store = await loadActiveStore();
+      const updatedProducts: HoodieProduct[] = [];
+
+      for (const adj of adjustments) {
+        const pid = String(adj.productId || '').trim();
+        const idx = store.products.findIndex((p) => p.id === pid);
+        if (idx === -1) continue;
+        const product = store.products[idx];
+        const currentTotal = getTotalProductStock(product);
+
+        let targetStock = currentTotal;
+        if (typeof adj.stockSet === 'number' && Number.isFinite(adj.stockSet)) {
+          targetStock = Math.max(0, Math.round(adj.stockSet));
+        } else if (typeof adj.stockDelta === 'number' && Number.isFinite(adj.stockDelta)) {
+          targetStock = Math.max(0, Math.round(currentTotal + adj.stockDelta));
+        }
+
+        const delta = targetStock - currentTotal;
+        const nextVariants = product.variants.map((v, vIdx) => {
+          if (vIdx !== 0) return v;
+          if (Array.isArray(v.sizeInventory) && v.sizeInventory.length > 0) {
+            const firstAvailIdx = v.sizeInventory.findIndex((s) => s.available !== false);
+            const targetIdx = firstAvailIdx >= 0 ? firstAvailIdx : 0;
+            const nextSizeInv = v.sizeInventory.map((s, sIdx) =>
+              sIdx === targetIdx
+                ? { ...s, stock: Math.max(0, Math.round(s.stock + delta)) }
+                : s
+            );
+            const vStock = nextSizeInv.reduce(
+              (sum, s) => (s.available !== false ? sum + s.stock : sum),
+              0
+            );
+            return { ...v, sizeInventory: nextSizeInv, stock: vStock };
+          }
+          if (typeof v.stock === 'number' && Number.isFinite(v.stock)) {
+            return { ...v, stock: Math.max(0, Math.round(v.stock + delta)) };
+          }
+          return v;
+        });
+
+        const updated: HoodieProduct = {
+          ...product,
+          variants: nextVariants,
+          stock: getTotalProductStock({ ...product, variants: nextVariants }),
+        };
+        if (updated.stock !== targetStock && nextVariants.length === 0) {
+          updated.stock = targetStock;
+        }
+        store.products[idx] = updated;
+        updatedProducts.push(updated);
+      }
+
+      if (updatedProducts.length === 0) {
+        res.status(404).json({ error: 'No matching products found for stock update.' });
+        return;
+      }
+
+      const auth = requestAdminAuth.get(req);
+      if (auth) {
+        await recordActivityLog(store, {
+          actorId: auth.principal.memberId,
+          actorEmail: auth.principal.email,
+          actorRole: auth.principal.role,
+          action: 'bulk_updated_stock',
+          targetType: 'product',
+          summary: `Bulk adjusted stock across ${updatedProducts.length} SKU${updatedProducts.length === 1 ? '' : 's'}`,
+        });
+        broadcastOwnerEvent('store_update', { reason: 'bulk_stock_updated' });
+      } else {
+        saveStore(store);
+      }
+
+      await Promise.all(
+        updatedProducts.map((p) => updateSupabaseProductStock(p.id, p.stock, p.variants))
+      );
+
+      res.json({ products: store.products, updatedCount: updatedProducts.length });
     } catch (err) {
       next(err);
     }
@@ -3083,9 +3377,11 @@ async function startServer() {
       const auth = requestAdminAuth.get(req);
       const result = await withOrderLock(async () => {
         const id = String(req.params.id);
-        const { status, cancellationReason } = req.body as {
+        const { status, cancellationReason, assignedTo, internalNote } = req.body as {
           status?: OrderStatus;
           cancellationReason?: string;
+          assignedTo?: string;
+          internalNote?: string;
         };
         const allowed: OrderStatus[] = [
           'Pending',
@@ -3094,7 +3390,13 @@ async function startServer() {
           'Delivered',
           'Cancelled',
         ];
-        if (!status || !allowed.includes(status)) {
+        const hasWorkflowUpdate =
+          assignedTo !== undefined || internalNote !== undefined;
+
+        if (!hasWorkflowUpdate && (!status || !allowed.includes(status))) {
+          return { status: 400, body: { error: 'Invalid order status.' } };
+        }
+        if (status && !allowed.includes(status)) {
           return { status: 400, body: { error: 'Invalid order status.' } };
         }
 
@@ -3104,7 +3406,8 @@ async function startServer() {
           return { status: 404, body: { error: 'Order not found.' } };
         }
 
-        if (order.status === 'Cancelled' && status !== 'Cancelled') {
+        const targetStatus = status || order.status;
+        if (order.status === 'Cancelled' && targetStatus !== 'Cancelled') {
           return {
             status: 400,
             body: { error: 'Cancelled orders cannot be reopened once inventory is restored.' },
@@ -3113,8 +3416,9 @@ async function startServer() {
 
         const nowIso = new Date().toISOString();
         let restoredProducts: HoodieProduct[] = [];
+        const statusChanged = Boolean(status && status !== order.status);
 
-        if (status === 'Cancelled' && order.status !== 'Cancelled') {
+        if (statusChanged && targetStatus === 'Cancelled' && order.status !== 'Cancelled') {
           const restoration = restoreOrderStockOnce(store.products, order);
           if (restoration.restored) {
             restoredProducts = restoration.updatedProducts;
@@ -3133,29 +3437,50 @@ async function startServer() {
           order.stockRestored = true;
         }
 
-        order.status = status;
-        const history: OrderStatusHistoryEntry[] = Array.isArray(order.statusHistory)
-          ? [...order.statusHistory]
-          : [];
-        history.push({
-          status,
-          at: nowIso,
-          actor: 'admin',
-          ...(status === 'Cancelled' && order.cancellationReason
-            ? { note: order.cancellationReason }
-            : {}),
-        });
-        order.statusHistory = history;
+        if (statusChanged) {
+          order.status = targetStatus;
+          const history: OrderStatusHistoryEntry[] = Array.isArray(order.statusHistory)
+            ? [...order.statusHistory]
+            : [];
+          history.push({
+            status: targetStatus,
+            at: nowIso,
+            actor: 'admin',
+            ...(targetStatus === 'Cancelled' && order.cancellationReason
+              ? { note: order.cancellationReason }
+              : {}),
+          });
+          order.statusHistory = history;
+        }
 
-        if (auth && auth.principal.role === 'manager') {
+        if (assignedTo !== undefined) {
+          const cleanAssignee = String(assignedTo || '').trim().slice(0, 80);
+          if (cleanAssignee) {
+            order.assignedTo = cleanAssignee;
+          } else {
+            delete order.assignedTo;
+          }
+        }
+        if (internalNote !== undefined) {
+          const cleanNote = String(internalNote || '').trim().slice(0, 400);
+          if (cleanNote) {
+            order.internalNote = cleanNote;
+          } else {
+            delete order.internalNote;
+          }
+        }
+
+        if (auth) {
           await recordActivityLog(store, {
             actorId: auth.principal.memberId,
             actorEmail: auth.principal.email,
-            actorRole: 'manager',
-            action: 'updated_order_status',
+            actorRole: auth.principal.role,
+            action: statusChanged ? 'updated_order_status' : 'updated_order_workflow',
             targetType: 'order',
             targetId: order.id,
-            summary: `Updated order ${order.orderNumber} status to ${status}`,
+            summary: statusChanged
+              ? `Updated order ${order.orderNumber} status to ${targetStatus}`
+              : `Updated team workflow notes on ${order.orderNumber}${order.assignedTo ? ` (assigned: ${order.assignedTo})` : ''}`,
           });
           broadcastOwnerEvent('presence', { memberId: auth.principal.memberId, reason: 'activity' });
         } else {
@@ -3448,6 +3773,25 @@ async function startServer() {
     }
   });
 
+  app.get('/api/customer/orders', async (req, res, next) => {
+    try {
+      const sessionCustomer = getAuthenticatedCustomer(req);
+      if (!sessionCustomer) {
+        res.status(401).json({ error: 'Please sign in to view your order history.' });
+        return;
+      }
+      const store = await loadActiveStore();
+      const customerEmail = sessionCustomer.email.toLowerCase();
+      const customerOrders = (store.orders || [])
+        .filter((o) => String(o.customer?.email || '').trim().toLowerCase() === customerEmail)
+        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+        .map((o) => sanitizeOrderForTracking(o, { verified: true }));
+      res.json({ orders: customerOrders });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   // =========================================================================
   // Verified Order Product Reviews & Admin Moderation API
   // =========================================================================
@@ -3543,6 +3887,7 @@ async function startServer() {
         }
 
         const nowIso = new Date().toISOString();
+        const photoUrls = sanitizeReviewPhotoUrls(req.body?.photoUrls, 3);
         const review: ProductReview = {
           id: `rev-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`,
           orderId: order.id,
@@ -3556,6 +3901,8 @@ async function startServer() {
           rating: Math.max(1, Math.min(5, Math.round(rating))),
           comment: comment.slice(0, 1000),
           status: 'pending',
+          verified: true,
+          ...(photoUrls.length > 0 ? { photoUrls } : {}),
           createdAt: nowIso,
         };
 
@@ -3581,15 +3928,76 @@ async function startServer() {
     }
   });
 
-  app.patch('/api/admin/reviews/:id', requireOwner, async (req, res, next) => {
+  app.post('/api/admin/reviews', requireOwner, async (req, res, next) => {
     try {
-      const id = String(req.params.id || '').trim();
-      const status = String(req.body?.status || '').trim() as ReviewStatus;
-      if (!['pending', 'approved', 'rejected'].includes(status)) {
-        res.status(400).json({ error: 'Invalid review moderation status.' });
+      const productId = String(req.body?.productId || '').trim();
+      const customerName = String(req.body?.customerName || '').trim().slice(0, 60);
+      const title = String(req.body?.title || '').trim().slice(0, 100);
+      const comment = String(req.body?.comment || '').trim().slice(0, 1000);
+      const rawRating = Number(req.body?.rating);
+      const rating = Number.isFinite(rawRating) ? Math.max(1, Math.min(5, Math.round(rawRating))) : 5;
+      const rawStatus = String(req.body?.status || 'approved').trim() as ReviewStatus;
+      const status: ReviewStatus = ['pending', 'approved', 'rejected'].includes(rawStatus)
+        ? rawStatus
+        : 'approved';
+      const verified = Boolean(req.body?.verified);
+      const rawDate = String(req.body?.createdAt || '').trim();
+      const parsedDate = rawDate ? Date.parse(rawDate) : Date.now();
+      const createdAt = Number.isFinite(parsedDate)
+        ? new Date(parsedDate).toISOString()
+        : new Date().toISOString();
+
+      if (!productId) {
+        res.status(400).json({ error: 'Select a product for this review.' });
+        return;
+      }
+      if (customerName.length < 2) {
+        res.status(400).json({ error: 'Customer name must be at least 2 characters.' });
+        return;
+      }
+      if (comment.length < 5) {
+        res.status(400).json({ error: 'Review text must be at least 5 characters.' });
         return;
       }
 
+      const store = await loadActiveStore();
+      const product = store.products.find((p) => p.id === productId);
+      if (!product) {
+        res.status(404).json({ error: 'Selected product not found.' });
+        return;
+      }
+
+      const photoUrls = sanitizeReviewPhotoUrls(req.body?.photoUrls, 3);
+      const review: ProductReview = {
+        id: `rev-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`,
+        orderId: `admin-entry`,
+        orderNumber: 'ADMIN',
+        productId: product.id,
+        productName: product.name,
+        customerName,
+        ...(title ? { title } : {}),
+        rating,
+        comment,
+        status,
+        verified,
+        isAdminCreated: true,
+        ...(photoUrls.length > 0 ? { photoUrls } : {}),
+        createdAt,
+        moderatedAt: new Date().toISOString(),
+      };
+
+      store.reviews = [review, ...(store.reviews || [])];
+      saveStore(store);
+      await upsertSupabaseReview(review);
+      res.status(201).json({ review });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.patch('/api/admin/reviews/:id', requireOwner, async (req, res, next) => {
+    try {
+      const id = String(req.params.id || '').trim();
       const store = await loadActiveStore();
       const reviews = store.reviews || [];
       const idx = reviews.findIndex((r) => r.id === id);
@@ -3598,9 +4006,72 @@ async function startServer() {
         return;
       }
 
+      const current = reviews[idx];
+      let nextStatus = current.status;
+      if (req.body?.status !== undefined) {
+        const s = String(req.body.status).trim() as ReviewStatus;
+        if (!['pending', 'approved', 'rejected'].includes(s)) {
+          res.status(400).json({ error: 'Invalid review moderation status.' });
+          return;
+        }
+        nextStatus = s;
+      }
+
+      let nextProductId = current.productId;
+      let nextProductName = current.productName;
+      if (req.body?.productId !== undefined) {
+        const pid = String(req.body.productId).trim();
+        const found = store.products.find((p) => p.id === pid);
+        if (!found) {
+          res.status(404).json({ error: 'Selected product not found.' });
+          return;
+        }
+        nextProductId = found.id;
+        nextProductName = found.name;
+      }
+
+      const nextName =
+        req.body?.customerName !== undefined
+          ? String(req.body.customerName).trim().slice(0, 60) || current.customerName
+          : current.customerName;
+      const nextTitle =
+        req.body?.title !== undefined
+          ? String(req.body.title).trim().slice(0, 100)
+          : current.title;
+      const nextComment =
+        req.body?.comment !== undefined
+          ? String(req.body.comment).trim().slice(0, 1000) || current.comment
+          : current.comment;
+      const rawRating = req.body?.rating !== undefined ? Number(req.body.rating) : current.rating;
+      const nextRating = Number.isFinite(rawRating)
+        ? Math.max(1, Math.min(5, Math.round(rawRating)))
+        : current.rating;
+      const nextVerified =
+        req.body?.verified !== undefined ? Boolean(req.body.verified) : current.verified;
+      const nextPhotoUrls =
+        req.body?.photoUrls !== undefined
+          ? sanitizeReviewPhotoUrls(req.body.photoUrls, 3)
+          : current.photoUrls;
+      let nextCreatedAt = current.createdAt;
+      if (req.body?.createdAt !== undefined) {
+        const parsed = Date.parse(String(req.body.createdAt));
+        if (Number.isFinite(parsed)) {
+          nextCreatedAt = new Date(parsed).toISOString();
+        }
+      }
+
       const updated: ProductReview = {
-        ...reviews[idx],
-        status,
+        ...current,
+        productId: nextProductId,
+        productName: nextProductName,
+        customerName: nextName,
+        ...(nextTitle ? { title: nextTitle } : { title: undefined }),
+        rating: nextRating,
+        comment: nextComment,
+        status: nextStatus,
+        verified: nextVerified,
+        ...(nextPhotoUrls && nextPhotoUrls.length > 0 ? { photoUrls: nextPhotoUrls } : { photoUrls: undefined }),
+        createdAt: nextCreatedAt,
         moderatedAt: new Date().toISOString(),
       };
       reviews[idx] = updated;
@@ -3632,24 +4103,811 @@ async function startServer() {
     }
   });
 
-  app.post('/api/newsletter', async (req, res, next) => {
+  function generateUnsubscribeToken(): string {
+    return crypto.randomBytes(24).toString('hex');
+  }
+
+  function ensureSubscriberRecords(store: StoreData): { records: SubscriberRecord[]; changed: boolean } {
+    let changed = false;
+    const map = new Map<string, SubscriberRecord>();
+    const existing = Array.isArray(store.subscriberRecords) ? store.subscriberRecords : [];
+    for (const rec of existing) {
+      const cleanEmail = String(rec.email || '').trim().toLowerCase();
+      if (!cleanEmail) continue;
+      const token = rec.unsubscribeToken && rec.unsubscribeToken.length >= 16
+        ? rec.unsubscribeToken
+        : generateUnsubscribeToken();
+      if (!rec.unsubscribeToken) changed = true;
+      map.set(cleanEmail, {
+        email: cleanEmail,
+        status: rec.status === 'unsubscribed' ? 'unsubscribed' : 'subscribed',
+        source: (['popup', 'homepage', 'footer', 'admin', 'legacy'].includes(rec.source)
+          ? rec.source
+          : 'legacy') as SubscriberSource,
+        subscribedAt: rec.subscribedAt || new Date().toISOString(),
+        ...(rec.unsubscribedAt ? { unsubscribedAt: rec.unsubscribedAt } : {}),
+        consentAccepted: rec.consentAccepted !== false,
+        unsubscribeToken: token,
+      });
+    }
+    for (const legacyEmail of Array.isArray(store.subscribers) ? store.subscribers : []) {
+      const cleanEmail = String(legacyEmail || '').trim().toLowerCase();
+      if (!cleanEmail || map.has(cleanEmail)) continue;
+      changed = true;
+      map.set(cleanEmail, {
+        email: cleanEmail,
+        status: 'subscribed',
+        source: 'legacy',
+        subscribedAt: new Date().toISOString(),
+        consentAccepted: true,
+        unsubscribeToken: generateUnsubscribeToken(),
+      });
+    }
+    const records = Array.from(map.values()).sort((a, b) =>
+      (b.subscribedAt || '').localeCompare(a.subscribedAt || '')
+    );
+    if (changed || !Array.isArray(store.subscriberRecords)) {
+      store.subscriberRecords = records;
+      store.subscribers = records.filter((r) => r.status === 'subscribed').map((r) => r.email);
+    }
+    return { records, changed };
+  }
+
+  function resolveBaseUrl(req?: Request): string {
+    const envUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
+    if (envUrl && /^https?:\/\//i.test(envUrl) && !envUrl.includes('MY_APP_URL')) {
+      return envUrl;
+    }
+    if (req) {
+      const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http')
+        .split(',')[0]
+        .trim();
+      const host = String(req.headers['x-forwarded-host'] || req.headers.host || 'localhost:3000')
+        .split(',')[0]
+        .trim();
+      return `${proto}://${host}`;
+    }
+    return `http://localhost:${PORT}`;
+  }
+
+  function resolveCampaignRecipients(
+    campaign: EmailCampaign,
+    records: SubscriberRecord[]
+  ): SubscriberRecord[] {
+    const active = records.filter((r) => r.status === 'subscribed');
+    if (campaign.audience === 'recent_30d') {
+      const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
+      return active.filter((r) => {
+        const ts = Date.parse(r.subscribedAt);
+        return Number.isFinite(ts) && ts >= cutoff;
+      });
+    }
+    if (campaign.audience === 'selected') {
+      const allow = new Set((campaign.selectedEmails || []).map((e) => e.trim().toLowerCase()));
+      return active.filter((r) => allow.has(r.email.toLowerCase()));
+    }
+    return active;
+  }
+
+  async function executeEmailCampaignSend(
+    store: StoreData,
+    campaign: EmailCampaign,
+    baseUrl: string
+  ): Promise<EmailCampaign> {
+    const providerStatus = getEmailProviderStatus();
+    const { records } = ensureSubscriberRecords(store);
+    const recipients = resolveCampaignRecipients(campaign, records);
+
+    if (!providerStatus.configured) {
+      const failedCamp: EmailCampaign = {
+        ...campaign,
+        status: 'failed',
+        recipientCount: recipients.length,
+        deliveredCount: 0,
+        failedCount: recipients.length,
+        lastError: providerStatus.setupHint,
+      };
+      return failedCamp;
+    }
+
+    if (recipients.length === 0) {
+      return {
+        ...campaign,
+        status: 'failed',
+        recipientCount: 0,
+        deliveredCount: 0,
+        failedCount: 0,
+        lastError: 'No active subscribed recipients matched the selected audience.',
+      };
+    }
+
+    const featuredProduct = campaign.featuredProductId
+      ? store.products.find((p) => p.id === campaign.featuredProductId)
+      : undefined;
+    const logs: EmailCampaignRecipientLog[] = [];
+    let deliveredCount = 0;
+    let failedCount = 0;
+
+    for (const recipient of recipients) {
+      const unsubUrl = `${baseUrl}/api/newsletter/unsubscribe?email=${encodeURIComponent(recipient.email)}&token=${encodeURIComponent(recipient.unsubscribeToken)}`;
+      const rendered = renderCampaignEmail({
+        campaign,
+        brandName: store.settings?.brandName || 'ZORVIQUE',
+        unsubscribeUrl: unsubUrl,
+        featuredProduct,
+      });
+      const result = await sendTransactionalEmail({
+        to: recipient.email,
+        subject: campaign.subject,
+        text: rendered.text,
+        html: rendered.html,
+      });
+      if (result.ok) {
+        deliveredCount += 1;
+        logs.push({
+          email: recipient.email,
+          status: 'sent',
+          ...(result.messageId ? { messageId: result.messageId } : {}),
+          at: new Date().toISOString(),
+        });
+      } else {
+        failedCount += 1;
+        logs.push({
+          email: recipient.email,
+          status: 'failed',
+          error: result.error || 'Delivery failed.',
+          at: new Date().toISOString(),
+        });
+      }
+    }
+
+    const finalStatus: EmailCampaign['status'] =
+      deliveredCount === recipients.length
+        ? 'sent'
+        : deliveredCount > 0
+          ? 'partial'
+          : 'failed';
+
+    return {
+      ...campaign,
+      status: finalStatus,
+      sentAt: deliveredCount > 0 ? new Date().toISOString() : undefined,
+      recipientCount: recipients.length,
+      deliveredCount,
+      failedCount,
+      lastError:
+        failedCount > 0
+          ? `${failedCount} of ${recipients.length} emails failed to deliver.`
+          : undefined,
+      logs,
+    };
+  }
+
+  // Public Social Proof API (strictly anonymized verified orders + clearly separated promo fallback)
+  app.get('/api/social-proof', async (_req, res, next) => {
     try {
-      const email = String(req.body?.email || '').trim().toLowerCase();
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-        res.status(400).json({ error: 'Enter a valid email address.' });
+      const store = await loadActiveStore();
+      const spSettings = normalizeSocialProofSettings(store.settings?.socialProof);
+      if (!spSettings.enabled) {
+        res.json({ enabled: false, mode: spSettings.mode, events: [], verifiedCount: 0, promoCount: 0 });
         return;
       }
-      const store = await loadActiveStore();
-      if (!store.subscribers.includes(email)) {
-        store.subscribers.push(email);
-        saveStore(store);
-      }
-      await addSupabaseSubscriber(email);
-      res.status(201).json({ subscribed: true, email });
+
+      const verifiedEvents =
+        spSettings.mode === 'promo_only'
+          ? []
+          : buildVerifiedSocialProofEvents(store.orders, store.products, spSettings, Date.now());
+      const promoEvents =
+        spSettings.mode === 'verified_only'
+          ? []
+          : spSettings.mode === 'verified_with_promo_fallback' && verifiedEvents.length >= 2
+            ? []
+            : buildPromoSocialProofEvents(store.products, spSettings);
+
+      const events =
+        spSettings.mode === 'verified_only'
+          ? verifiedEvents
+          : spSettings.mode === 'promo_only'
+            ? promoEvents
+            : [...verifiedEvents, ...promoEvents];
+
+      res.json({
+        enabled: true,
+        mode: spSettings.mode,
+        events,
+        verifiedCount: verifiedEvents.length,
+        promoCount: promoEvents.length,
+      });
     } catch (err) {
       next(err);
     }
   });
+
+  // Public Newsletter Subscription (duplicate guard + rich metadata + consent)
+  app.post('/api/newsletter', async (req, res, next) => {
+    try {
+      const email = String(req.body?.email || '').trim().toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+        res.status(400).json({ error: 'Enter a valid email address.' });
+        return;
+      }
+      const rawSource = String(req.body?.source || 'homepage').trim().toLowerCase();
+      const source: SubscriberSource = (
+        ['popup', 'homepage', 'footer'].includes(rawSource) ? rawSource : 'homepage'
+      ) as SubscriberSource;
+      const consentAccepted = req.body?.consentAccepted !== false;
+      if (!consentAccepted) {
+        res.status(400).json({ error: 'Please accept email updates consent to subscribe.' });
+        return;
+      }
+
+      const store = await loadActiveStore();
+      const { records } = ensureSubscriberRecords(store);
+      const existing = records.find((r) => r.email === email);
+
+      if (existing && existing.status === 'subscribed') {
+        res.status(409).json({
+          duplicate: true,
+          error: 'This email is already subscribed.',
+        });
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      const updatedRecord: SubscriberRecord = existing
+        ? {
+            ...existing,
+            status: 'subscribed',
+            source,
+            subscribedAt: nowIso,
+            unsubscribedAt: undefined,
+            consentAccepted: true,
+            unsubscribeToken: existing.unsubscribeToken || generateUnsubscribeToken(),
+          }
+        : {
+            email,
+            status: 'subscribed',
+            source,
+            subscribedAt: nowIso,
+            consentAccepted: true,
+            unsubscribeToken: generateUnsubscribeToken(),
+          };
+
+      const nextRecords = existing
+        ? records.map((r) => (r.email === email ? updatedRecord : r))
+        : [updatedRecord, ...records];
+      store.subscriberRecords = nextRecords;
+      store.subscribers = nextRecords.filter((r) => r.status === 'subscribed').map((r) => r.email);
+      saveStore(store);
+      await upsertSupabaseSubscriberRecord(updatedRecord);
+
+      res.status(201).json({
+        subscribed: true,
+        reactivated: Boolean(existing),
+        email,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Public Token-Verified Unsubscribe (GET confirmation page + POST JSON)
+  app.get('/api/newsletter/unsubscribe', async (req, res, next) => {
+    try {
+      const email = String(req.query.email || '').trim().toLowerCase();
+      const token = String(req.query.token || '').trim();
+      const brandName = 'ZORVIQUE';
+
+      const renderPage = (title: string, message: string, ok: boolean) => {
+        res
+          .status(ok ? 200 : 400)
+          .type('html')
+          .send(`<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>${escapeHtml(title)} — ${brandName}</title>
+  </head>
+  <body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#F7F7F5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#111111;padding:24px;">
+    <div style="max-width:440px;width:100%;background:#FFFFFF;border:1px solid #E5E5DF;border-radius:24px;padding:36px;text-align:center;">
+      <p style="margin:0 0 12px;font-size:14px;font-weight:800;letter-spacing:0.16em;">${brandName}</p>
+      <h1 style="margin:0 0 10px;font-size:22px;">${escapeHtml(title)}</h1>
+      <p style="margin:0 0 24px;font-size:14px;line-height:1.55;color:#52524E;">${escapeHtml(message)}</p>
+      <a href="/" style="display:inline-block;padding:10px 24px;border-radius:999px;background:#111111;color:#F7F7F5;text-decoration:none;font-size:13px;font-weight:600;">Return to Store</a>
+    </div>
+  </body>
+</html>`);
+      };
+
+      if (!email || !token) {
+        renderPage('Invalid Unsubscribe Link', 'This unsubscribe link is missing required verification details.', false);
+        return;
+      }
+
+      const store = await loadActiveStore();
+      const { records } = ensureSubscriberRecords(store);
+      const match = records.find((r) => r.email === email);
+      if (!match || !safeEqualToken(match.unsubscribeToken, token)) {
+        renderPage('Link Not Verified', 'This unsubscribe link could not be verified or has expired.', false);
+        return;
+      }
+
+      if (match.status !== 'unsubscribed') {
+        const updated: SubscriberRecord = {
+          ...match,
+          status: 'unsubscribed',
+          unsubscribedAt: new Date().toISOString(),
+        };
+        const nextRecords = records.map((r) => (r.email === email ? updated : r));
+        store.subscriberRecords = nextRecords;
+        store.subscribers = nextRecords.filter((r) => r.status === 'subscribed').map((r) => r.email);
+        saveStore(store);
+        await upsertSupabaseSubscriberRecord(updated);
+      }
+
+      renderPage(
+        'Unsubscribed Successfully',
+        `${email} has been removed from ZORVIQUE promotional emails. You can resubscribe anytime from the storefront.`,
+        true
+      );
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/newsletter/unsubscribe', async (req, res, next) => {
+    try {
+      const email = String(req.body?.email || '').trim().toLowerCase();
+      const token = String(req.body?.token || '').trim();
+      if (!email || !token) {
+        res.status(400).json({ error: 'Email and unsubscribe token are required.' });
+        return;
+      }
+      const store = await loadActiveStore();
+      const { records } = ensureSubscriberRecords(store);
+      const match = records.find((r) => r.email === email);
+      if (!match || !safeEqualToken(match.unsubscribeToken, token)) {
+        res.status(403).json({ error: 'Invalid unsubscribe token.' });
+        return;
+      }
+      const updated: SubscriberRecord = {
+        ...match,
+        status: 'unsubscribed',
+        unsubscribedAt: match.unsubscribedAt || new Date().toISOString(),
+      };
+      const nextRecords = records.map((r) => (r.email === email ? updated : r));
+      store.subscriberRecords = nextRecords;
+      store.subscribers = nextRecords.filter((r) => r.status === 'subscribed').map((r) => r.email);
+      saveStore(store);
+      await upsertSupabaseSubscriberRecord(updated);
+      res.json({ unsubscribed: true, email });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // =========================================================================
+  // Owner-Only Marketing, Subscriber Management & Email Campaigns APIs
+  // =========================================================================
+  app.get('/api/admin/marketing/subscribers', requireOwner, async (_req, res, next) => {
+    try {
+      const store = await loadActiveStore();
+      const { records, changed } = ensureSubscriberRecords(store);
+      if (changed) saveStore(store);
+      // Strip raw unsubscribeToken from admin table responses (kept server-side only)
+      const safeSubscribers = records.map((r) => ({
+        email: r.email,
+        status: r.status,
+        source: r.source,
+        subscribedAt: r.subscribedAt,
+        ...(r.unsubscribedAt ? { unsubscribedAt: r.unsubscribedAt } : {}),
+        consentAccepted: r.consentAccepted,
+      }));
+      res.json({
+        subscribers: safeSubscribers,
+        totalCount: records.length,
+        activeCount: records.filter((r) => r.status === 'subscribed').length,
+        unsubscribedCount: records.filter((r) => r.status === 'unsubscribed').length,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/admin/marketing/subscribers', requireOwner, async (req, res, next) => {
+    try {
+      const email = String(req.body?.email || '').trim().toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+        res.status(400).json({ error: 'Enter a valid email address.' });
+        return;
+      }
+      const store = await loadActiveStore();
+      const { records } = ensureSubscriberRecords(store);
+      if (records.some((r) => r.email === email && r.status === 'subscribed')) {
+        res.status(409).json({ error: 'This email is already an active subscriber.' });
+        return;
+      }
+      const nowIso = new Date().toISOString();
+      const existing = records.find((r) => r.email === email);
+      const record: SubscriberRecord = existing
+        ? {
+            ...existing,
+            status: 'subscribed',
+            subscribedAt: nowIso,
+            unsubscribedAt: undefined,
+          }
+        : {
+            email,
+            status: 'subscribed',
+            source: 'admin',
+            subscribedAt: nowIso,
+            consentAccepted: true,
+            unsubscribeToken: generateUnsubscribeToken(),
+          };
+      const nextRecords = existing
+        ? records.map((r) => (r.email === email ? record : r))
+        : [record, ...records];
+      store.subscriberRecords = nextRecords;
+      store.subscribers = nextRecords.filter((r) => r.status === 'subscribed').map((r) => r.email);
+      saveStore(store);
+      await upsertSupabaseSubscriberRecord(record);
+      res.status(201).json({
+        subscriber: {
+          email: record.email,
+          status: record.status,
+          source: record.source,
+          subscribedAt: record.subscribedAt,
+          consentAccepted: record.consentAccepted,
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.patch('/api/admin/marketing/subscribers/:email', requireOwner, async (req, res, next) => {
+    try {
+      const targetEmail = decodeURIComponent(String(req.params.email || '')).trim().toLowerCase();
+      const nextStatus = req.body?.status === 'unsubscribed' ? 'unsubscribed' : 'subscribed';
+      const store = await loadActiveStore();
+      const { records } = ensureSubscriberRecords(store);
+      const existing = records.find((r) => r.email === targetEmail);
+      if (!existing) {
+        res.status(404).json({ error: 'Subscriber not found.' });
+        return;
+      }
+      const nowIso = new Date().toISOString();
+      const updated: SubscriberRecord = {
+        ...existing,
+        status: nextStatus,
+        ...(nextStatus === 'unsubscribed'
+          ? { unsubscribedAt: nowIso }
+          : { unsubscribedAt: undefined, subscribedAt: existing.subscribedAt || nowIso }),
+      };
+      const nextRecords = records.map((r) => (r.email === targetEmail ? updated : r));
+      store.subscriberRecords = nextRecords;
+      store.subscribers = nextRecords.filter((r) => r.status === 'subscribed').map((r) => r.email);
+      saveStore(store);
+      await upsertSupabaseSubscriberRecord(updated);
+      res.json({
+        subscriber: {
+          email: updated.email,
+          status: updated.status,
+          source: updated.source,
+          subscribedAt: updated.subscribedAt,
+          ...(updated.unsubscribedAt ? { unsubscribedAt: updated.unsubscribedAt } : {}),
+          consentAccepted: updated.consentAccepted,
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.delete('/api/admin/marketing/subscribers/:email', requireOwner, async (req, res, next) => {
+    try {
+      const targetEmail = decodeURIComponent(String(req.params.email || '')).trim().toLowerCase();
+      const store = await loadActiveStore();
+      const { records } = ensureSubscriberRecords(store);
+      const nextRecords = records.filter((r) => r.email !== targetEmail);
+      if (nextRecords.length === records.length) {
+        res.status(404).json({ error: 'Subscriber not found.' });
+        return;
+      }
+      store.subscriberRecords = nextRecords;
+      store.subscribers = nextRecords.filter((r) => r.status === 'subscribed').map((r) => r.email);
+      saveStore(store);
+      await deleteSupabaseSubscriber(targetEmail);
+      res.json({ deletedEmail: targetEmail });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/admin/marketing/email-status', requireOwner, (_req, res) => {
+    res.json(getEmailProviderStatus());
+  });
+
+  app.get('/api/admin/marketing/campaigns', requireOwner, async (_req, res, next) => {
+    try {
+      const store = await loadActiveStore();
+      const campaigns = Array.isArray(store.emailCampaigns) ? store.emailCampaigns : [];
+      res.json({
+        campaigns,
+        provider: getEmailProviderStatus(),
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/admin/marketing/campaigns', requireOwner, async (req, res, next) => {
+    try {
+      const name = String(req.body?.name || req.body?.subject || '').trim().slice(0, 140);
+      const subject = String(req.body?.subject || '').trim().slice(0, 140);
+      const preheader = String(req.body?.preheader ?? req.body?.previewText ?? '').trim().slice(0, 180) || undefined;
+      const bodyText = String(req.body?.bodyText || '').trim().slice(0, 8000);
+      const ctaLabel = String(req.body?.ctaLabel || '').trim().slice(0, 40) || undefined;
+      const ctaUrl = sanitizeSafeUrl(req.body?.ctaUrl);
+      const featuredProductId = String(req.body?.featuredProductId || '').trim() || undefined;
+      const rawAudience = String(req.body?.audience || 'all_active');
+      const audience: EmailCampaignAudience = (
+        ['all_active', 'recent_30d', 'selected'].includes(rawAudience)
+          ? rawAudience
+          : 'all_active'
+      ) as EmailCampaignAudience;
+      const selectedEmails: string[] = Array.isArray(req.body?.selectedEmails)
+        ? Array.from(
+            new Set<string>(
+              req.body.selectedEmails
+                .map((e: unknown) => String(e || '').trim().toLowerCase())
+                .filter((e: string) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(e))
+            )
+          )
+        : [];
+      const mode = req.body?.mode === 'send_now' ? 'send_now' : req.body?.mode === 'schedule' ? 'schedule' : 'draft';
+      const rawScheduledAt = typeof req.body?.scheduledAt === 'string' ? req.body.scheduledAt.trim() : '';
+
+      if (subject.length < 2) {
+        res.status(400).json({ error: 'Campaign subject is required.' });
+        return;
+      }
+      if (bodyText.length < 10) {
+        res.status(400).json({ error: 'Campaign message body must be at least 10 characters.' });
+        return;
+      }
+      if (audience === 'selected' && selectedEmails.length === 0) {
+        res.status(400).json({ error: 'Select at least one subscriber for the selected audience.' });
+        return;
+      }
+
+      let scheduledIso: string | undefined;
+      if (mode === 'schedule') {
+        const parsedMs = Date.parse(rawScheduledAt);
+        if (!Number.isFinite(parsedMs) || parsedMs <= Date.now() - 60_000) {
+          res.status(400).json({ error: 'Pick a valid future date & time to schedule this campaign.' });
+          return;
+        }
+        scheduledIso = new Date(parsedMs).toISOString();
+      }
+
+      const store = await loadActiveStore();
+      const { records } = ensureSubscriberRecords(store);
+      const nowIso = new Date().toISOString();
+      const baseCampaign: EmailCampaign = {
+        id: `cmp-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`,
+        name: name || subject,
+        subject,
+        ...(preheader ? { preheader } : {}),
+        bodyText,
+        ...(ctaLabel ? { ctaLabel } : {}),
+        ...(ctaUrl ? { ctaUrl } : {}),
+        ...(featuredProductId && store.products.some((p) => p.id === featuredProductId)
+          ? { featuredProductId }
+          : {}),
+        audience,
+        selectedEmails,
+        status: mode === 'schedule' ? 'scheduled' : 'draft',
+        ...(scheduledIso ? { scheduledAt: scheduledIso } : {}),
+        createdAt: nowIso,
+        recipientCount: resolveCampaignRecipients(
+          {
+            id: '',
+            name: name || subject,
+            subject,
+            ...(preheader ? { preheader } : {}),
+            bodyText,
+            audience,
+            selectedEmails,
+            status: 'draft',
+            createdAt: nowIso,
+            recipientCount: 0,
+            deliveredCount: 0,
+            failedCount: 0,
+            logs: [],
+          },
+          records
+        ).length,
+        deliveredCount: 0,
+        failedCount: 0,
+        logs: [],
+      };
+
+      let finalCampaign = baseCampaign;
+      const providerBefore = getEmailProviderStatus();
+      if (mode === 'send_now') {
+        finalCampaign = await executeEmailCampaignSend(store, baseCampaign, resolveBaseUrl(req));
+      }
+
+      store.emailCampaigns = [finalCampaign, ...(store.emailCampaigns || [])].slice(0, 100);
+      saveStore(store);
+      await upsertSupabaseEmailCampaign(finalCampaign);
+
+      const unconfiguredSend =
+        mode === 'send_now' && finalCampaign.deliveredCount === 0 && !providerBefore.configured;
+      const statusCode = unconfiguredSend ? 409 : 201;
+      res.status(statusCode).json({
+        campaign: finalCampaign,
+        provider: getEmailProviderStatus(),
+        ...(unconfiguredSend ? { error: finalCampaign.lastError } : {}),
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/admin/marketing/campaigns/test', requireOwner, async (req, res, next) => {
+    try {
+      const toEmail = String(req.body?.toEmail || '').trim().toLowerCase();
+      const subject = String(req.body?.subject || '').trim().slice(0, 140);
+      const preheader = String(req.body?.preheader ?? req.body?.previewText ?? '').trim().slice(0, 180) || undefined;
+      const bodyText = String(req.body?.bodyText || '').trim().slice(0, 8000);
+      const ctaLabel = String(req.body?.ctaLabel || '').trim().slice(0, 40) || undefined;
+      const ctaUrl = sanitizeSafeUrl(req.body?.ctaUrl);
+      const featuredProductId = String(req.body?.featuredProductId || '').trim() || undefined;
+
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(toEmail)) {
+        res.status(400).json({ error: 'Enter a valid test recipient email address.' });
+        return;
+      }
+      if (subject.length < 2 || bodyText.length < 10) {
+        res.status(400).json({ error: 'Enter a subject and body before sending a test email.' });
+        return;
+      }
+
+      const providerStatus = getEmailProviderStatus();
+      if (!providerStatus.configured) {
+        res.status(503).json({
+          ok: false,
+          provider: providerStatus,
+          error: providerStatus.setupHint,
+        });
+        return;
+      }
+
+      const store = await loadActiveStore();
+      const featuredProduct = featuredProductId
+        ? store.products.find((p) => p.id === featuredProductId)
+        : undefined;
+      const rendered = renderCampaignEmail({
+        campaign: {
+          subject: `[TEST] ${subject}`,
+          preheader,
+          bodyText,
+          ctaLabel,
+          ctaUrl,
+        },
+        brandName: store.settings?.brandName || 'ZORVIQUE',
+        unsubscribeUrl: `${resolveBaseUrl(req)}/`,
+        featuredProduct,
+      });
+
+      const result = await sendTransactionalEmail({
+        to: toEmail,
+        subject: `[TEST] ${subject}`,
+        text: rendered.text,
+        html: rendered.html,
+      });
+      if (!result.ok) {
+        res.status(502).json({
+          ok: false,
+          provider: providerStatus,
+          error: result.error || 'Failed to deliver test email.',
+        });
+        return;
+      }
+      res.json({
+        ok: true,
+        toEmail,
+        provider: providerStatus,
+        messageId: result.messageId,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/admin/marketing/campaigns/:id/send', requireOwner, async (req, res, next) => {
+    try {
+      const id = String(req.params.id);
+      const store = await loadActiveStore();
+      const campaigns = Array.isArray(store.emailCampaigns) ? store.emailCampaigns : [];
+      const idx = campaigns.findIndex((c) => c.id === id);
+      if (idx === -1) {
+        res.status(404).json({ error: 'Campaign not found.' });
+        return;
+      }
+      const providerBefore = getEmailProviderStatus();
+      const updated = await executeEmailCampaignSend(store, campaigns[idx], resolveBaseUrl(req));
+      campaigns[idx] = updated;
+      store.emailCampaigns = campaigns;
+      saveStore(store);
+      await upsertSupabaseEmailCampaign(updated);
+      const unconfiguredSend = updated.deliveredCount === 0 && !providerBefore.configured;
+      const statusCode = unconfiguredSend ? 503 : 200;
+      res.status(statusCode).json({
+        campaign: updated,
+        provider: getEmailProviderStatus(),
+        ...(unconfiguredSend ? { error: updated.lastError } : {}),
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.delete('/api/admin/marketing/campaigns/:id', requireOwner, async (req, res, next) => {
+    try {
+      const id = String(req.params.id);
+      const store = await loadActiveStore();
+      const campaigns = Array.isArray(store.emailCampaigns) ? store.emailCampaigns : [];
+      const nextCampaigns = campaigns.filter((c) => c.id !== id);
+      if (nextCampaigns.length === campaigns.length) {
+        res.status(404).json({ error: 'Campaign not found.' });
+        return;
+      }
+      store.emailCampaigns = nextCampaigns;
+      saveStore(store);
+      await deleteSupabaseEmailCampaign(id);
+      res.json({ deletedId: id });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Safe background scheduler for due scheduled email campaigns (runs every 60s)
+  let schedulerRunning = false;
+  const campaignTimer = setInterval(async () => {
+    if (schedulerRunning) return;
+    schedulerRunning = true;
+    try {
+      const store = await loadActiveStore();
+      const campaigns = Array.isArray(store.emailCampaigns) ? store.emailCampaigns : [];
+      const nowMs = Date.now();
+      const due = campaigns.filter(
+        (c) =>
+          c.status === 'scheduled' &&
+          c.scheduledAt &&
+          Number.isFinite(Date.parse(c.scheduledAt)) &&
+          Date.parse(c.scheduledAt) <= nowMs
+      );
+      if (due.length === 0) return;
+      for (const camp of due) {
+        const updated = await executeEmailCampaignSend(store, camp, resolveBaseUrl());
+        const idx = store.emailCampaigns!.findIndex((c) => c.id === camp.id);
+        if (idx !== -1) {
+          store.emailCampaigns![idx] = updated;
+        }
+        await upsertSupabaseEmailCampaign(updated);
+      }
+      saveStore(store);
+    } catch {
+      // Never crash server on background scheduler error
+    } finally {
+      schedulerRunning = false;
+    }
+  }, 60_000);
+  if (typeof campaignTimer.unref === 'function') campaignTimer.unref();
 
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     console.error('[Server Error]', err);

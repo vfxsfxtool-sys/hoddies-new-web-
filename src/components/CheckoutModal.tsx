@@ -1,12 +1,29 @@
 import React, { useEffect, useState } from 'react';
-import { Check, CheckCircle2, Copy, MessageCircle, Star, Tag, Truck, X } from 'lucide-react';
+import {
+  Bookmark,
+  Check,
+  CheckCircle2,
+  Copy,
+  ImagePlus,
+  MapPin,
+  MessageCircle,
+  Star,
+  Tag,
+  Trash2,
+  Truck,
+  X,
+} from 'lucide-react';
 import { DEFAULT_STORE_SETTINGS, PAKISTAN_CITIES } from '../lib/catalog';
 import {
   calculateCartTotals,
+  estimatePakistanDeliveryWindow,
   formatMilestoneUnlockedMessage,
   formatPKR,
   formatRewardShortLabel,
   getThresholdDiscountOptions,
+  normalizeSavedAddresses,
+  removeSavedAddress,
+  upsertSavedAddress,
   validatePakistanCheckout,
   validateProductReviewInput,
 } from '../lib/commerce';
@@ -16,8 +33,20 @@ import {
   HoodieProduct,
   OrderRecord,
   PaymentMethod,
+  SavedDeliveryAddress,
   StoreSettings,
 } from '../lib/types';
+
+const SAVED_ADDRESSES_STORAGE_KEY = 'zorvique_saved_addresses_v1';
+
+function readStoredSavedAddresses(): SavedDeliveryAddress[] {
+  try {
+    const raw = localStorage.getItem(SAVED_ADDRESSES_STORAGE_KEY);
+    return raw ? normalizeSavedAddresses(JSON.parse(raw)) : [];
+  } catch {
+    return [];
+  }
+}
 
 interface CheckoutModalProps {
   open: boolean;
@@ -85,6 +114,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [confirmedOrder, setConfirmedOrder] = useState<OrderRecord | null>(null);
   const [copiedAccount, setCopiedAccount] = useState(false);
+  const [savedAddresses, setSavedAddresses] = useState<SavedDeliveryAddress[]>(readStoredSavedAddresses);
+  const [selectedAddressId, setSelectedAddressId] = useState<string | null>(null);
+  const [saveAddressForNextTime, setSaveAddressForNextTime] = useState(true);
+  const [saveAddressLabel, setSaveAddressLabel] = useState<'Home' | 'Office' | 'Other'>('Home');
 
   // Leave a Review modal state (on Order Confirmation)
   const [reviewModalOpen, setReviewModalOpen] = useState(false);
@@ -92,6 +125,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [reviewRating, setReviewRating] = useState(5);
   const [reviewCustomerName, setReviewCustomerName] = useState('');
   const [reviewComment, setReviewComment] = useState('');
+  const [reviewPhotoUrls, setReviewPhotoUrls] = useState<string[]>([]);
+  const [reviewUploadingPhoto, setReviewUploadingPhoto] = useState(false);
   const [reviewSubmitting, setReviewSubmitting] = useState(false);
   const [reviewError, setReviewError] = useState<string | null>(null);
   const [reviewSubmittedMsg, setReviewSubmittedMsg] = useState<string | null>(null);
@@ -118,21 +153,40 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   }, [enabledOptions, form.paymentMethod]);
 
   useEffect(() => {
-    if (!open) {
-      setConfirmedOrder(null);
-      setErrors({});
-      setSubmitError(null);
-      setCopiedAccount(false);
-      setReviewModalOpen(false);
-      setReviewProductId('');
-      setReviewRating(5);
-      setReviewCustomerName('');
-      setReviewComment('');
-      setReviewSubmitting(false);
-      setReviewError(null);
-      setReviewSubmittedMsg(null);
-      setReviewedProductIds([]);
+    if (open) {
+      const stored = readStoredSavedAddresses();
+      setSavedAddresses(stored);
+      const preferred = stored.find((a) => a.isDefault) || stored[0];
+      if (preferred && !form.fullName && !form.phone && !form.address) {
+        setSelectedAddressId(preferred.id);
+        setForm((prev) => ({
+          ...prev,
+          fullName: preferred.fullName,
+          phone: preferred.phone,
+          email: preferred.email || prev.email,
+          city: preferred.city,
+          address: preferred.address,
+          postalCode: preferred.postalCode || '',
+        }));
+      }
+      return;
     }
+    setConfirmedOrder(null);
+    setErrors({});
+    setSubmitError(null);
+    setCopiedAccount(false);
+    setSelectedAddressId(null);
+    setReviewModalOpen(false);
+    setReviewProductId('');
+    setReviewRating(5);
+    setReviewCustomerName('');
+    setReviewComment('');
+    setReviewPhotoUrls([]);
+    setReviewUploadingPhoto(false);
+    setReviewSubmitting(false);
+    setReviewError(null);
+    setReviewSubmittedMsg(null);
+    setReviewedProductIds([]);
   }, [open]);
 
   if (!open) return null;
@@ -167,6 +221,35 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     return `${whatsappShareBase}?text=${encodeURIComponent(text)}`;
   };
 
+  const handleApplySavedAddress = (addr: SavedDeliveryAddress) => {
+    setSelectedAddressId(addr.id);
+    setForm((prev) => ({
+      ...prev,
+      fullName: addr.fullName,
+      phone: addr.phone,
+      email: addr.email || '',
+      city: addr.city,
+      address: addr.address,
+      postalCode: addr.postalCode || '',
+    }));
+    setErrors({});
+  };
+
+  const handleDeleteSavedAddress = (id: string) => {
+    const next = removeSavedAddress(savedAddresses, id);
+    setSavedAddresses(next);
+    if (selectedAddressId === id) {
+      setSelectedAddressId(null);
+    }
+    try {
+      localStorage.setItem(SAVED_ADDRESSES_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore storage quota errors
+    }
+  };
+
+  const cityDeliveryEstimate = estimatePakistanDeliveryWindow(form.city);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitError(null);
@@ -189,6 +272,27 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         if (data.fieldErrors) setErrors(data.fieldErrors);
         setSubmitError(data.error || 'Could not place order. Please review your details.');
         return;
+      }
+      if (saveAddressForNextTime) {
+        const nextAddresses = upsertSavedAddress(savedAddresses, {
+          label: saveAddressLabel,
+          fullName: form.fullName.trim(),
+          phone: form.phone.trim(),
+          email: form.email.trim(),
+          city: form.city.trim(),
+          address: form.address.trim(),
+          postalCode: form.postalCode.trim(),
+          isDefault: true,
+        });
+        setSavedAddresses(nextAddresses);
+        try {
+          localStorage.setItem(
+            SAVED_ADDRESSES_STORAGE_KEY,
+            JSON.stringify(nextAddresses)
+          );
+        } catch {
+          // Ignore storage errors
+        }
       }
       setConfirmedOrder(data.order);
       setForm(INITIAL_FORM);
@@ -215,9 +319,56 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     setReviewRating(5);
     setReviewCustomerName(confirmedOrder.customer.fullName || '');
     setReviewComment('');
+    setReviewPhotoUrls([]);
+    setReviewUploadingPhoto(false);
     setReviewError(null);
     setReviewSubmittedMsg(null);
     setReviewModalOpen(true);
+  };
+
+  const handleUploadReviewPhoto = async (files: FileList | null) => {
+    if (!confirmedOrder || !files || files.length === 0) return;
+    const remaining = Math.max(0, 3 - reviewPhotoUrls.length);
+    if (remaining <= 0) return;
+    const selectedFiles = Array.from(files).slice(0, remaining);
+    setReviewError(null);
+    setReviewUploadingPhoto(true);
+    try {
+      const uploaded: string[] = [];
+      for (const file of selectedFiles) {
+        const dataBase64 = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.onerror = () => reject(new Error('Could not read photo file.'));
+          reader.readAsDataURL(file);
+        });
+        const res = await fetch('/api/reviews/upload', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            orderId: confirmedOrder.id,
+            orderNumber: confirmedOrder.orderNumber,
+            trackingToken: confirmedOrder.trackingToken,
+            phone: confirmedOrder.customer?.phone,
+            fileName: file.name,
+            mimeType: file.type,
+            dataBase64,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.url) {
+          throw new Error(data.error || 'Could not upload photo.');
+        }
+        uploaded.push(String(data.url));
+      }
+      setReviewPhotoUrls((prev) => [...prev, ...uploaded].slice(0, 3));
+    } catch (err) {
+      setReviewError(
+        err instanceof Error ? err.message : 'Could not upload photo right now.'
+      );
+    } finally {
+      setReviewUploadingPhoto(false);
+    }
   };
 
   const handleSubmitReview = async (e: React.FormEvent) => {
@@ -256,6 +407,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           rating: reviewRating,
           customerName: reviewCustomerName.trim(),
           comment: reviewComment.trim(),
+          photoUrls: reviewPhotoUrls,
         }),
       });
       const data = await res.json();
@@ -462,6 +614,59 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 </div>
               )}
 
+              {savedAddresses.length > 0 && (
+                <div
+                  data-testid="checkout-saved-addresses"
+                  className="p-3.5 rounded-2xl bg-[#FFFFFF] border border-[#DCDCD5] space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#3D3D38]">
+                      <Bookmark className="w-3.5 h-3.5 text-[#FF7300]" />
+                      <span>Saved Address Book · 1-Tap Fill</span>
+                    </span>
+                    <span className="text-[11px] font-mono text-[#6E6E68]">
+                      {savedAddresses.length} saved
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {savedAddresses.map((addr) => {
+                      const active = selectedAddressId === addr.id;
+                      return (
+                        <div
+                          key={addr.id}
+                          className={`inline-flex items-center rounded-xl border text-[12px] transition-colors ${
+                            active
+                              ? 'bg-[#111111] text-[#F7F7F5] border-[#111111]'
+                              : 'bg-[#F7F7F5] text-[#111111] border-[#DCDCD5] hover:border-[#111111]'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => handleApplySavedAddress(addr)}
+                            className="px-3 py-1.5 text-left flex items-center gap-1.5"
+                          >
+                            <span className="font-semibold">{addr.label}</span>
+                            <span className={active ? 'text-white/75' : 'text-[#6E6E68]'}>
+                              · {addr.city}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Remove saved ${addr.label} address`}
+                            onClick={() => handleDeleteSavedAddress(addr.id)}
+                            className={`pr-2.5 pl-1 py-1.5 ${
+                              active ? 'text-white/70 hover:text-white' : 'text-[#8E8E87] hover:text-[#9E2B12]'
+                            }`}
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label htmlFor="chk-name" className="block text-[12px] font-medium text-[#3D3D38] mb-1">
@@ -535,6 +740,15 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   {errors.city && (
                     <p className="mt-1 text-[11px] text-[#C63617]">{errors.city}</p>
                   )}
+                  <p
+                    data-testid="checkout-city-delivery-estimate"
+                    className="mt-1.5 inline-flex items-center gap-1.5 text-[11px] text-[#2B6E44] font-medium"
+                  >
+                    <MapPin className="w-3 h-3 shrink-0" />
+                    <span>
+                      Est. {cityDeliveryEstimate.estimatedRangeText} ({cityDeliveryEstimate.minWorkingDays}–{cityDeliveryEstimate.maxWorkingDays} working days)
+                    </span>
+                  </p>
                 </div>
               </div>
 
@@ -572,6 +786,37 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                     <p className="mt-1 text-[11px] text-[#C63617]">{errors.postalCode}</p>
                   )}
                 </div>
+              </div>
+
+              {/* Save Address Checkbox */}
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-[#FFFFFF] border border-[#E5E5DF]">
+                <label className="inline-flex items-center gap-2 text-[12px] text-[#3D3D38] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={saveAddressForNextTime}
+                    onChange={(e) => setSaveAddressForNextTime(e.target.checked)}
+                    className="rounded border-[#DCDCD5] text-[#111111] focus:ring-0"
+                  />
+                  <span>Save this address for faster COD checkout</span>
+                </label>
+                {saveAddressForNextTime && (
+                  <div className="flex items-center gap-1">
+                    {(['Home', 'Office', 'Other'] as const).map((lbl) => (
+                      <button
+                        key={lbl}
+                        type="button"
+                        onClick={() => setSaveAddressLabel(lbl)}
+                        className={`px-2.5 py-1 rounded-full text-[11px] font-medium transition-colors ${
+                          saveAddressLabel === lbl
+                            ? 'bg-[#111111] text-[#F7F7F5]'
+                            : 'bg-[#EFEFEA] text-[#52524E] hover:text-[#111111]'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* Payment Method */}
@@ -824,9 +1069,14 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                     </span>
                   </div>
                 </div>
-                <p className="flex items-center gap-1.5 text-[11px] text-[#6E6E68] pt-2">
-                  <Truck className="w-3.5 h-3.5" />
-                  <span>{settings.deliveryEstimateText}</span>
+                <p className="flex items-start gap-1.5 text-[11px] text-[#6E6E68] pt-2">
+                  <Truck className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  <span>
+                    <strong className="text-[#111111]">
+                      Est. arrival to {form.city}: {cityDeliveryEstimate.estimatedRangeText}
+                    </strong>{' '}
+                    · {cityDeliveryEstimate.courierLabel} ({settings.deliveryEstimateText})
+                  </span>
                 </p>
               </div>
             </aside>
@@ -1003,6 +1253,67 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                       placeholder="How is the fleece weight, sizing, and stitching?"
                       className="w-full px-3.5 py-2.5 text-[13px] bg-[#F7F7F5] border border-[#DCDCD5] rounded-xl text-[#111111] focus:outline-none focus:border-[#111111]"
                     />
+                  </div>
+
+                  {/* Buyer Photo Upload (up to 3 images) */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[12px] font-medium text-[#3D3D38]">
+                        Fit Photos (Optional · up to 3)
+                      </span>
+                      <span className="font-mono text-[11px] text-[#6E6E68]">
+                        {reviewPhotoUrls.length} / 3
+                      </span>
+                    </div>
+                    {reviewPhotoUrls.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        {reviewPhotoUrls.map((url, idx) => (
+                          <div
+                            key={`${url}-${idx}`}
+                            className="relative w-16 h-16 rounded-xl overflow-hidden border border-[#DCDCD5] bg-[#F7F7F5]"
+                          >
+                            <img
+                              src={url}
+                              alt={`Review upload ${idx + 1}`}
+                              className="w-full h-full object-cover"
+                            />
+                            <button
+                              type="button"
+                              aria-label={`Remove uploaded photo ${idx + 1}`}
+                              onClick={() =>
+                                setReviewPhotoUrls((prev) =>
+                                  prev.filter((_, pIdx) => pIdx !== idx)
+                                )
+                              }
+                              className="absolute top-1 right-1 w-5 h-5 rounded-full bg-black/75 text-white inline-flex items-center justify-center hover:bg-black"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {reviewPhotoUrls.length < 3 && (
+                      <label className="inline-flex items-center gap-2 px-3.5 py-2 text-[12px] font-medium text-[#111111] bg-[#F7F7F5] border border-dashed border-[#B8B8B0] rounded-xl hover:border-[#111111] cursor-pointer transition-colors">
+                        <ImagePlus className="w-4 h-4 text-[#FF7300]" />
+                        <span>
+                          {reviewUploadingPhoto
+                            ? 'Uploading photo...'
+                            : 'Add Fit Photo (JPG, PNG, WebP)'}
+                        </span>
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          multiple
+                          disabled={reviewUploadingPhoto}
+                          onChange={(e) => {
+                            void handleUploadReviewPhoto(e.target.files);
+                            e.target.value = '';
+                          }}
+                          className="sr-only"
+                        />
+                      </label>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center justify-end gap-2 pt-1">

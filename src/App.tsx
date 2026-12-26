@@ -14,10 +14,12 @@ import { HeroSection } from './components/HeroSection';
 import { InstagramFeed } from './components/InstagramFeed';
 import { ActivePage, Navbar } from './components/Navbar';
 import { NewArrivalsSection } from './components/NewArrivalsSection';
+import { NewsletterPopup } from './components/NewsletterPopup';
 import { NewsletterSignupSection } from './components/NewsletterSignupSection';
 import { ProductDetailModal } from './components/ProductDetailModal';
 import { SearchOverlay } from './components/SearchOverlay';
 import { SizeGuideModal } from './components/SizeGuideModal';
+import { SocialProofToast } from './components/SocialProofToast';
 import { WhatsAppHelpline } from './components/WhatsAppHelpline';
 import {
   DEFAULT_STORE_SETTINGS,
@@ -25,6 +27,7 @@ import {
   INITIAL_HOODIES,
 } from './lib/catalog';
 import {
+  buildRepeatOrderCartItems,
   calculateCartTotals,
   getEffectiveVariantPricing,
   getThresholdDiscountOptions,
@@ -36,6 +39,7 @@ import {
   normalizeStoreSettings,
   parseStoredCart,
 } from './lib/commerce';
+import { computeProductReviewStatsMap } from './lib/marketing';
 import {
   AdminRole,
   CartItem,
@@ -79,9 +83,41 @@ export default function App() {
   const [subscribers, setSubscribers] = useState<string[]>([]);
   const [reviews, setReviews] = useState<ProductReview[]>([]);
   const [adminReviews, setAdminReviews] = useState<ProductReview[]>([]);
-  const [storeSettings, setStoreSettings] = useState<StoreSettings>(() =>
-    normalizeStoreSettings(undefined, DEFAULT_STORE_SETTINGS)
-  );
+  const [storeSettings, setStoreSettings] = useState<StoreSettings>(() => {
+    const base = normalizeStoreSettings(undefined, DEFAULT_STORE_SETTINGS);
+    try {
+      const cached = localStorage.getItem('zorvique_announcement_bar_cache_v1');
+      if (cached) {
+        const parsed = JSON.parse(cached) as {
+          announcementActive?: boolean;
+          announcementBar?: StoreSettings['announcementBar'];
+        };
+        if (parsed && parsed.announcementBar && typeof parsed.announcementBar === 'object') {
+          return normalizeStoreSettings(
+            {
+              ...base,
+              announcementActive:
+                typeof parsed.announcementActive === 'boolean'
+                  ? parsed.announcementActive
+                  : Boolean(parsed.announcementBar.enabled),
+              announcementBar: parsed.announcementBar,
+            },
+            DEFAULT_STORE_SETTINGS
+          );
+        }
+      }
+    } catch {
+      // Ignore cache read errors
+    }
+    return base;
+  });
+  const [announcementReady, setAnnouncementReady] = useState<boolean>(() => {
+    try {
+      return Boolean(localStorage.getItem('zorvique_announcement_bar_cache_v1'));
+    } catch {
+      return false;
+    }
+  });
 
   const [activePage, setActivePage] = useState<ActivePage>('home');
   const [catalogCategory, setCatalogCategory] = useState<HoodieCategory | 'All'>('All');
@@ -93,6 +129,7 @@ export default function App() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [sizeGuideOpen, setSizeGuideOpen] = useState(false);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
+  const [repeatOrderNotice, setRepeatOrderNotice] = useState<string | null>(null);
 
   const [customerUser, setCustomerUser] = useState<CustomerUser | null>(null);
   const [wishlist, setWishlist] = useState<WishlistItem[]>([]);
@@ -152,8 +189,12 @@ export default function App() {
   const refreshFromServer = useCallback(
     async (signal?: AbortSignal) => {
       try {
+        const prodUrl = adminToken ? '/api/products?includeAll=1' : '/api/products';
+        const prodInit: RequestInit = adminToken
+          ? { signal, headers: { Authorization: `Bearer ${adminToken}` } }
+          : { signal };
         const results = await Promise.allSettled([
-          fetch('/api/products', { signal }),
+          fetch(prodUrl, prodInit),
           fetch('/api/collections', { signal }),
           fetch('/api/settings', { signal }),
           fetch('/api/reviews', { signal }),
@@ -177,10 +218,26 @@ export default function App() {
         if (setResult.status === 'fulfilled' && setResult.value.ok) {
           const setJson = await setResult.value.json();
           if (!signal?.aborted && setJson.settings) {
-            setStoreSettings(
-              normalizeStoreSettings(setJson.settings, DEFAULT_STORE_SETTINGS)
+            const nextSettings = normalizeStoreSettings(
+              setJson.settings,
+              DEFAULT_STORE_SETTINGS
             );
+            setStoreSettings(nextSettings);
+            try {
+              localStorage.setItem(
+                'zorvique_announcement_bar_cache_v1',
+                JSON.stringify({
+                  announcementActive: nextSettings.announcementActive,
+                  announcementBar: nextSettings.announcementBar,
+                })
+              );
+            } catch {
+              // Ignore storage quota errors
+            }
           }
+        }
+        if (!signal?.aborted) {
+          setAnnouncementReady(true);
         }
         if (revResult.status === 'fulfilled' && revResult.value.ok) {
           const revJson = await revResult.value.json();
@@ -238,6 +295,9 @@ export default function App() {
         }
       } catch {
         // Keep initial state if offline or aborted
+        if (!signal?.aborted) {
+          setAnnouncementReady(true);
+        }
       }
     },
     [adminToken, adminRole, clearAdminSession]
@@ -560,8 +620,59 @@ export default function App() {
       setHoodies(normalizeProducts(updatedProducts, INITIAL_HOODIES));
     }
     setCart([]);
+    setRepeatOrderNotice(null);
     void refreshFromServer();
   };
+
+  const handleRepeatOrder = useCallback(
+    (order: OrderRecord) => {
+      const result = buildRepeatOrderCartItems(order, hoodies);
+      if (result.itemsToAdd.length === 0) {
+        setRepeatOrderNotice(
+          `None of the items from ${order.orderNumber} are currently in stock.`
+        );
+        return;
+      }
+
+      setCart((prev) => {
+        const next = [...prev];
+        for (const incoming of result.itemsToAdd) {
+          const prod = hoodies.find((p) => p.id === incoming.productId);
+          const variant = prod?.variants.find((v) => v.id === incoming.variantId) || prod?.variants[0];
+          const maxStock = prod ? getVariantSizeStock(variant, prod, incoming.size) : incoming.quantity;
+          const existingIdx = next.findIndex((item) => item.key === incoming.key);
+          if (existingIdx >= 0) {
+            const existing = next[existingIdx];
+            next[existingIdx] = {
+              ...existing,
+              quantity: Math.min(Math.max(1, maxStock), existing.quantity + incoming.quantity),
+              pricePkr: incoming.pricePkr,
+              ...(incoming.compareAtPkr ? { compareAtPkr: incoming.compareAtPkr } : {}),
+              imageUrl: incoming.imageUrl,
+            };
+          } else {
+            next.push(incoming);
+          }
+        }
+        return next;
+      });
+
+      const warnings: string[] = [];
+      if (result.unavailableNames.length > 0) {
+        warnings.push(`${result.unavailableNames.length} item(s) out of stock`);
+      }
+      if (result.adjustedNames.length > 0) {
+        warnings.push(`${result.adjustedNames.length} quantity adjusted to available stock`);
+      }
+      setRepeatOrderNotice(
+        warnings.length > 0
+          ? `Added available items from ${order.orderNumber} (${warnings.join('; ')}).`
+          : `Added items from ${order.orderNumber} to your bag.`
+      );
+      setBagOpen(true);
+    },
+    [hoodies]
+  );
 
   const getAdminHeaders = (withJson = true): HeadersInit => {
     const headers: Record<string, string> = {};
@@ -595,6 +706,44 @@ export default function App() {
     setOrders((prev) =>
       prev.map((o) => (o.id === orderId ? data.order : o))
     );
+    if (Array.isArray(data.products)) {
+      setHoodies(normalizeProducts(data.products, INITIAL_HOODIES));
+    }
+  };
+
+  const handleUpdateOrderWorkflow = async (
+    orderId: string,
+    updates: { assignedTo?: string; internalNote?: string }
+  ): Promise<OrderRecord> => {
+    const res = await fetch(`/api/orders/${orderId}`, {
+      method: 'PATCH',
+      headers: getAdminHeaders(true),
+      body: JSON.stringify(updates),
+    });
+    handleAdminUnauthorized(res.status);
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Failed to update order workflow.');
+    }
+    setOrders((prev) =>
+      prev.map((o) => (o.id === orderId ? data.order : o))
+    );
+    return data.order as OrderRecord;
+  };
+
+  const handleBulkUpdateStock = async (
+    adjustments: Array<{ productId: string; delta?: number; setStock?: number }>
+  ) => {
+    const res = await fetch('/api/admin/products/bulk-stock', {
+      method: 'PATCH',
+      headers: getAdminHeaders(true),
+      body: JSON.stringify({ adjustments }),
+    });
+    handleAdminUnauthorized(res.status);
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Failed to update stock levels.');
+    }
     if (Array.isArray(data.products)) {
       setHoodies(normalizeProducts(data.products, INITIAL_HOODIES));
     }
@@ -666,9 +815,20 @@ export default function App() {
     if (!res.ok) {
       throw new Error(data.error || 'Failed to update store settings');
     }
-    setStoreSettings(
-      normalizeStoreSettings(data.settings, DEFAULT_STORE_SETTINGS)
-    );
+    const nextSettings = normalizeStoreSettings(data.settings, DEFAULT_STORE_SETTINGS);
+    setStoreSettings(nextSettings);
+    setAnnouncementReady(true);
+    try {
+      localStorage.setItem(
+        'zorvique_announcement_bar_cache_v1',
+        JSON.stringify({
+          announcementActive: nextSettings.announcementActive,
+          announcementBar: nextSettings.announcementBar,
+        })
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
   };
 
   const handleUploadMedia = async (file: File): Promise<string> => {
@@ -706,6 +866,61 @@ export default function App() {
     }
   };
 
+  const handleCreateReview = async (payload: {
+    productId: string;
+    customerName: string;
+    title?: string;
+    rating: number;
+    comment: string;
+    photoUrls?: string[];
+    status: ReviewStatus;
+    verified: boolean;
+    createdAt?: string;
+  }) => {
+    const res = await fetch('/api/admin/reviews', {
+      method: 'POST',
+      headers: getAdminHeaders(true),
+      body: JSON.stringify(payload),
+    });
+    handleAdminUnauthorized(res.status);
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Failed to add review.');
+    }
+    setAdminReviews((prev) => [data.review, ...prev]);
+    void refreshFromServer();
+  };
+
+  const handleUpdateReview = async (
+    reviewId: string,
+    updates: Partial<{
+      productId: string;
+      customerName: string;
+      title: string;
+      rating: number;
+      comment: string;
+      photoUrls: string[];
+      status: ReviewStatus;
+      verified: boolean;
+      createdAt: string;
+    }>
+  ) => {
+    const res = await fetch(`/api/admin/reviews/${reviewId}`, {
+      method: 'PATCH',
+      headers: getAdminHeaders(true),
+      body: JSON.stringify(updates),
+    });
+    handleAdminUnauthorized(res.status);
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Failed to update review.');
+    }
+    setAdminReviews((prev) =>
+      prev.map((r) => (r.id === reviewId ? data.review : r))
+    );
+    void refreshFromServer();
+  };
+
   const handleModerateReview = async (reviewId: string, status: ReviewStatus) => {
     const res = await fetch(`/api/admin/reviews/${reviewId}`, {
       method: 'PATCH',
@@ -734,6 +949,11 @@ export default function App() {
       setReviews((prev) => prev.filter((r) => r.id !== reviewId));
     }
   };
+
+  const reviewStats = useMemo(
+    () => computeProductReviewStatsMap(reviews),
+    [reviews]
+  );
 
   const cartTotals = calculateCartTotals(
     cart,
@@ -774,11 +994,15 @@ export default function App() {
           onBackHome={handleBackToStorefrontFromAdmin}
           onSyncStore={() => refreshFromServer()}
           onUpdateOrderStatus={handleUpdateOrderStatus}
+          onUpdateOrderWorkflow={handleUpdateOrderWorkflow}
+          onBulkUpdateStock={handleBulkUpdateStock}
           onCreateProduct={handleCreateProduct}
           onUpdateProduct={handleUpdateProduct}
           onDeleteProduct={handleDeleteProduct}
           onUpdateCollection={handleUpdateCollection}
           onUpdateSettings={handleUpdateSettings}
+          onCreateReview={handleCreateReview}
+          onUpdateReview={handleUpdateReview}
           onModerateReview={handleModerateReview}
           onDeleteReview={handleDeleteReview}
           onUploadMedia={handleUploadMedia}
@@ -793,7 +1017,9 @@ export default function App() {
         activePage={activePage}
         cartCount={cartTotals.itemCount}
         settings={storeSettings}
+        announcementReady={announcementReady}
         onNavigate={handleNavigate}
+        onSelectCategory={handleExploreCategory}
         onOpenSearch={() => setSearchOpen(true)}
         onOpenBag={() => setBagOpen(true)}
       />
@@ -815,6 +1041,7 @@ export default function App() {
               <NewArrivalsSection
                 hoodies={hoodies}
                 settings={storeSettings}
+                reviewStats={reviewStats}
                 wishlistIds={wishlistIds}
                 onToggleWishlist={(p) => handleToggleWishlist(p)}
                 onSelectProduct={handleOpenProduct}
@@ -847,6 +1074,7 @@ export default function App() {
               <BestSellersAndAtelierSection
                 hoodies={hoodies}
                 settings={storeSettings}
+                reviewStats={reviewStats}
                 wishlistIds={wishlistIds}
                 onToggleWishlist={(p) => handleToggleWishlist(p)}
                 onSelectProduct={handleOpenProduct}
@@ -865,6 +1093,8 @@ export default function App() {
             key={catalogCategory}
             hoodies={hoodies}
             initialCategory={catalogCategory}
+            reviewStats={reviewStats}
+            freeShippingThresholdPkr={storeSettings.freeShippingThresholdPkr}
             wishlistIds={wishlistIds}
             onToggleWishlist={(p) => handleToggleWishlist(p)}
             onSelectProduct={handleOpenProduct}
@@ -877,6 +1107,9 @@ export default function App() {
             customerUser={customerUser}
             wishlistItems={wishlist}
             hoodies={hoodies}
+            repeatOrderNotice={repeatOrderNotice}
+            onClearRepeatOrderNotice={() => setRepeatOrderNotice(null)}
+            onRepeatOrder={handleRepeatOrder}
             onOpenCustomerAuth={() => setAuthModalOpen(true)}
             onCustomerLogout={handleCustomerLogout}
             onRemoveWishlist={handleRemoveWishlist}
@@ -936,6 +1169,8 @@ export default function App() {
         items={cart}
         hoodies={hoodies}
         settings={storeSettings}
+        notice={repeatOrderNotice}
+        onDismissNotice={() => setRepeatOrderNotice(null)}
         onClose={() => setBagOpen(false)}
         onUpdateQuantity={handleUpdateQuantity}
         onRemoveItem={handleRemoveItem}
@@ -954,8 +1189,25 @@ export default function App() {
         onOrderPlaced={handleOrderPlaced}
       />
 
+      <NewsletterPopup
+        settings={storeSettings}
+        blocked={Boolean(selectedProduct || bagOpen || checkoutOpen || authModalOpen || searchOpen || sizeGuideOpen)}
+        onSubscribed={handleSubscribed}
+      />
+
+      <SocialProofToast
+        settings={storeSettings}
+        hoodies={hoodies}
+        paused={Boolean(selectedProduct || bagOpen || checkoutOpen || authModalOpen || searchOpen)}
+        onSelectProduct={handleOpenProduct}
+      />
+
       {storeSettings.showWhatsappHelpline && (
-        <WhatsAppHelpline whatsappNumber={storeSettings.whatsappNumber} />
+        <WhatsAppHelpline
+          whatsappNumber={storeSettings.whatsappNumber}
+          variant="logo"
+          hidden={Boolean(selectedProduct || bagOpen || checkoutOpen)}
+        />
       )}
     </div>
   );

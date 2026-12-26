@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   ArrowUp,
   Check,
+  Download,
   ExternalLink,
   Eye,
   EyeOff,
@@ -14,6 +15,7 @@ import {
   Lock,
   LogOut,
   Mail,
+  Megaphone,
   MessageCircle,
   Pencil,
   Plus,
@@ -35,6 +37,7 @@ import {
   buildAdminOrderWhatsAppUrl,
   buildDefaultCartRewardMilestones,
   computeAdminStats,
+  DEFAULT_WHATSAPP_ORDER_TEMPLATES,
   formatPKR,
   formatProductWeight,
   formatRewardShortLabel,
@@ -47,7 +50,11 @@ import {
   hasVariantSizeInventory,
   isLowStockProduct,
   normalizeCartRewardMilestones,
+  normalizeWhatsappOrderTemplates,
+  renderOrderWhatsAppMessage,
+  sanitizeReviewPhotoUrls,
 } from '../lib/commerce';
+import { normalizeAnnouncementBarSettings } from '../lib/marketing';
 import { AdminPortalTab, getAllowedTabsForRole } from '../lib/team';
 import {
   AdminRole,
@@ -62,12 +69,14 @@ import {
   ReviewStatus,
   StoreSettings,
 } from '../lib/types';
+import { AdminMarketingView } from './AdminMarketingView';
 import { AdminOrderDetailModal } from './AdminOrderDetailModal';
 import { AdminProductFormModal } from './AdminProductFormModal';
 import { AdminSalesReportView } from './AdminSalesReportView';
 import { AdminTeamManagementView } from './AdminTeamManagementView';
 import { CartRewardsProgress } from './CartRewardsProgress';
 import { CustomerGrowthChart } from './CustomerGrowthChart';
+import { MasonryProductGrid } from './MasonryProductGrid';
 import { SafeImage } from './SafeImage';
 
 interface AdminPortalViewProps {
@@ -98,6 +107,13 @@ interface AdminPortalViewProps {
     status: OrderStatus,
     cancellationReason?: string
   ) => Promise<void>;
+  onUpdateOrderWorkflow?: (
+    orderId: string,
+    updates: { assignedTo?: string; internalNote?: string }
+  ) => Promise<OrderRecord | void>;
+  onBulkUpdateStock?: (
+    adjustments: Array<{ productId: string; delta?: number; setStock?: number }>
+  ) => Promise<void>;
   onCreateProduct: (input: Partial<HoodieProduct>) => Promise<HoodieProduct | void>;
   onUpdateProduct: (productId: string, updates: Partial<HoodieProduct>) => Promise<void>;
   onDeleteProduct: (productId: string) => Promise<void>;
@@ -106,6 +122,31 @@ interface AdminPortalViewProps {
     updates: { name: string; productId: string; tagline?: string }
   ) => Promise<void>;
   onUpdateSettings: (updates: Partial<StoreSettings>) => Promise<void>;
+  onCreateReview?: (payload: {
+    productId: string;
+    customerName: string;
+    title?: string;
+    rating: number;
+    comment: string;
+    photoUrls?: string[];
+    status: ReviewStatus;
+    verified: boolean;
+    createdAt?: string;
+  }) => Promise<void>;
+  onUpdateReview?: (
+    reviewId: string,
+    updates: Partial<{
+      productId: string;
+      customerName: string;
+      title: string;
+      rating: number;
+      comment: string;
+      photoUrls: string[];
+      status: ReviewStatus;
+      verified: boolean;
+      createdAt: string;
+    }>
+  ) => Promise<void>;
   onModerateReview?: (reviewId: string, status: ReviewStatus) => Promise<void>;
   onDeleteReview?: (reviewId: string) => Promise<void>;
   onUploadMedia?: (file: File) => Promise<string>;
@@ -136,6 +177,7 @@ const TAB_LABELS: Record<AdminTab, string> = {
   products: 'Products',
   orders: 'Orders',
   reviews: 'Reviews',
+  marketing: 'Marketing & Conversion',
   team: 'Team',
   settings: 'Settings',
 };
@@ -169,11 +211,15 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
   onBackHome,
   onSyncStore,
   onUpdateOrderStatus,
+  onUpdateOrderWorkflow,
+  onBulkUpdateStock,
   onCreateProduct,
   onUpdateProduct,
   onDeleteProduct,
   onUpdateCollection,
   onUpdateSettings,
+  onCreateReview,
+  onUpdateReview,
   onModerateReview,
   onDeleteReview,
   onUploadMedia,
@@ -211,6 +257,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
   const [productSearch, setProductSearch] = useState('');
   const [productCollectionFilter, setProductCollectionFilter] = useState('all');
   const [productStockFilter, setProductStockFilter] = useState<'all' | 'low'>('all');
+  const [productStatusFilter, setProductStatusFilter] = useState<'all' | 'Active' | 'Draft' | 'Archived'>('all');
   const [productFormOpen, setProductFormOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<HoodieProduct | null>(null);
 
@@ -222,6 +269,139 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
   // Reviews Filter & Moderation State
   const [reviewFilter, setReviewFilter] = useState<'all' | ReviewStatus>('all');
   const [moderatingReviewId, setModeratingReviewId] = useState<string | null>(null);
+  const [reviewModalOpen, setReviewModalOpen] = useState(false);
+  const [editingReview, setEditingReview] = useState<ProductReview | null>(null);
+  const [reviewFormProductId, setReviewFormProductId] = useState('');
+  const [reviewFormName, setReviewFormName] = useState('');
+  const [reviewFormTitle, setReviewFormTitle] = useState('');
+  const [reviewFormRating, setReviewFormRating] = useState(5);
+  const [reviewFormComment, setReviewFormComment] = useState('');
+  const [reviewFormDate, setReviewFormDate] = useState(() =>
+    new Date().toISOString().slice(0, 10)
+  );
+  const [reviewFormStatus, setReviewFormStatus] = useState<ReviewStatus>('approved');
+  const [reviewFormVerified, setReviewFormVerified] = useState(false);
+  const [reviewFormPhotoUrls, setReviewFormPhotoUrls] = useState<string[]>([]);
+  const [reviewFormUploadingPhoto, setReviewFormUploadingPhoto] = useState(false);
+  const [reviewFormError, setReviewFormError] = useState<string | null>(null);
+  const [reviewFormSaving, setReviewFormSaving] = useState(false);
+
+  const [bulkRestockBusy, setBulkRestockBusy] = useState(false);
+  const [bulkStockNotice, setBulkStockNotice] = useState<string | null>(null);
+  const [teamAssigneeOptions, setTeamAssigneeOptions] = useState<string[]>([]);
+
+  useEffect(() => {
+    if (!adminToken || adminRole !== 'owner') {
+      setTeamAssigneeOptions(adminMemberName ? [adminMemberName] : []);
+      return;
+    }
+    let active = true;
+    fetch('/api/admin/team', { headers: { Authorization: `Bearer ${adminToken}` } })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data || !Array.isArray(data.members)) return;
+        const names = data.members
+          .filter((m: { status?: string; name?: string; email?: string }) => m.status === 'active')
+          .map((m: { name?: string; email?: string }) => String(m.name || m.email || '').trim())
+          .filter(Boolean);
+        setTeamAssigneeOptions(names);
+      })
+      .catch(() => null);
+    return () => {
+      active = false;
+    };
+  }, [adminToken, adminRole, adminMemberName]);
+
+  const openCreateReviewModal = () => {
+    setEditingReview(null);
+    setReviewFormProductId(hoodies[0]?.id || '');
+    setReviewFormName('');
+    setReviewFormTitle('');
+    setReviewFormRating(5);
+    setReviewFormComment('');
+    setReviewFormDate(new Date().toISOString().slice(0, 10));
+    setReviewFormStatus('approved');
+    setReviewFormVerified(false);
+    setReviewFormPhotoUrls([]);
+    setReviewFormUploadingPhoto(false);
+    setReviewFormError(null);
+    setReviewModalOpen(true);
+  };
+
+  const openEditReviewModal = (rev: ProductReview) => {
+    setEditingReview(rev);
+    setReviewFormProductId(rev.productId);
+    setReviewFormName(rev.customerName);
+    setReviewFormTitle(rev.title || '');
+    setReviewFormRating(rev.rating);
+    setReviewFormComment(rev.comment);
+    const iso = rev.createdAt && !Number.isNaN(Date.parse(rev.createdAt))
+      ? new Date(rev.createdAt).toISOString().slice(0, 10)
+      : new Date().toISOString().slice(0, 10);
+    setReviewFormDate(iso);
+    setReviewFormStatus(rev.status);
+    setReviewFormVerified(
+      rev.verified === true ||
+        (rev.verified === undefined && Boolean(rev.orderNumber && rev.orderNumber !== 'ADMIN'))
+    );
+    setReviewFormPhotoUrls(sanitizeReviewPhotoUrls(rev.photoUrls));
+    setReviewFormUploadingPhoto(false);
+    setReviewFormError(null);
+    setReviewModalOpen(true);
+  };
+
+  const handleSaveReviewForm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setReviewFormError(null);
+    if (!reviewFormProductId) {
+      setReviewFormError('Please select a product.');
+      return;
+    }
+    if (reviewFormName.trim().length < 2) {
+      setReviewFormError('Customer name must be at least 2 characters.');
+      return;
+    }
+    if (reviewFormComment.trim().length < 5) {
+      setReviewFormError('Review text must be at least 5 characters.');
+      return;
+    }
+    setReviewFormSaving(true);
+    try {
+      const createdAtIso = reviewFormDate
+        ? new Date(`${reviewFormDate}T12:00:00Z`).toISOString()
+        : new Date().toISOString();
+      if (editingReview && onUpdateReview) {
+        await onUpdateReview(editingReview.id, {
+          productId: reviewFormProductId,
+          customerName: reviewFormName.trim(),
+          title: reviewFormTitle.trim(),
+          rating: reviewFormRating,
+          comment: reviewFormComment.trim(),
+          photoUrls: reviewFormPhotoUrls,
+          status: reviewFormStatus,
+          verified: reviewFormVerified,
+          createdAt: createdAtIso,
+        });
+      } else if (onCreateReview) {
+        await onCreateReview({
+          productId: reviewFormProductId,
+          customerName: reviewFormName.trim(),
+          title: reviewFormTitle.trim() || undefined,
+          rating: reviewFormRating,
+          comment: reviewFormComment.trim(),
+          photoUrls: reviewFormPhotoUrls,
+          status: reviewFormStatus,
+          verified: reviewFormVerified,
+          createdAt: createdAtIso,
+        });
+      }
+      setReviewModalOpen(false);
+    } catch (err) {
+      setReviewFormError(err instanceof Error ? err.message : 'Could not save review.');
+    } finally {
+      setReviewFormSaving(false);
+    }
+  };
 
   // Quick Promo Voucher State (Dashboard)
   const [quickPromoCode, setQuickPromoCode] = useState(settings.promoCode);
@@ -364,6 +544,9 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
       if (productCollectionFilter !== 'all' && product.collectionId !== productCollectionFilter) {
         return false;
       }
+      if (productStatusFilter !== 'all' && (product.status || 'Active') !== productStatusFilter) {
+        return false;
+      }
       if (
         productStockFilter === 'low' &&
         !(
@@ -386,7 +569,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
         )
       );
     });
-  }, [hoodies, productSearch, productCollectionFilter, productStockFilter, lowThreshold]);
+  }, [hoodies, productSearch, productCollectionFilter, productStockFilter, productStatusFilter, lowThreshold]);
 
   const filteredOrders = useMemo(() => {
     const q = orderSearch.trim().toLowerCase();
@@ -1213,7 +1396,10 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                       : 'text-[#B5B5AE] hover:bg-[#1C1C1A] hover:text-[#FFFFFF]'
                   }`}
                 >
-                  <span>{TAB_LABELS[tab]}</span>
+                  <span className="inline-flex items-center gap-2 truncate">
+                    {tab === 'marketing' && <Megaphone className="w-3.5 h-3.5 shrink-0" />}
+                    <span className="truncate">{TAB_LABELS[tab]}</span>
+                  </span>
                   {tab === 'products' && lowStockHoodies.length > 0 && (
                     <span
                       className={`px-2 py-0.5 text-[10px] font-mono rounded-full ${
@@ -1608,47 +1794,149 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                 onUploadMedia={onUploadMedia}
               />
 
-              {/* Search & Filter Toolbar (Matching Reference Console) */}
-              <div className="bg-[#141413] rounded-2xl border border-[#262624] p-3 flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
-                <div className="relative flex-1">
-                  <Search className="w-4 h-4 text-[#8E8E87] absolute left-3.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    value={productSearch}
-                    onChange={(e) => setProductSearch(e.target.value)}
-                    placeholder="Search by name, SKU, category, or colorway..."
-                    className="w-full pl-10 pr-4 py-2 text-[13px] bg-[#1C1C1A] border border-[#2B2B28] rounded-xl text-[#FFFFFF] placeholder:text-[#6E6E68] focus:outline-none focus:border-[#FF7300]"
-                  />
+              {/* Search & Filter Toolbar + Bulk Inventory Actions */}
+              <div className="space-y-3">
+                <div className="bg-[#141413] rounded-2xl border border-[#262624] p-3 flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+                  <div className="relative flex-1">
+                    <Search className="w-4 h-4 text-[#8E8E87] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={productSearch}
+                      onChange={(e) => setProductSearch(e.target.value)}
+                      placeholder="Search by name, SKU, category, or colorway..."
+                      className="w-full pl-10 pr-4 py-2 text-[13px] bg-[#1C1C1A] border border-[#2B2B28] rounded-xl text-[#FFFFFF] placeholder:text-[#6E6E68] focus:outline-none focus:border-[#FF7300]"
+                    />
+                  </div>
+                  <select
+                    aria-label="Filter by stock status"
+                    value={productStockFilter}
+                    onChange={(e) => setProductStockFilter(e.target.value as 'all' | 'low')}
+                    className="px-3.5 py-2 text-[13px] bg-[#1C1C1A] border border-[#2B2B28] rounded-xl text-[#FFFFFF] focus:outline-none focus:border-[#FF7300]"
+                  >
+                    <option value="all">All Stock Levels</option>
+                    <option value="low">Low / Out-of-Stock (&lt;{lowThreshold})</option>
+                  </select>
+                  <select
+                    aria-label="Filter by product status"
+                    value={productStatusFilter}
+                    onChange={(e) =>
+                      setProductStatusFilter(
+                        e.target.value as 'all' | 'Active' | 'Draft' | 'Archived'
+                      )
+                    }
+                    className="px-3.5 py-2 text-[13px] bg-[#1C1C1A] border border-[#2B2B28] rounded-xl text-[#FFFFFF] focus:outline-none focus:border-[#FF7300]"
+                  >
+                    <option value="all">All Statuses</option>
+                    <option value="Active">Active</option>
+                    <option value="Draft">Draft</option>
+                    <option value="Archived">Archived</option>
+                  </select>
+                  <select
+                    aria-label="Filter by collection"
+                    value={productCollectionFilter}
+                    onChange={(e) => setProductCollectionFilter(e.target.value)}
+                    className="px-3.5 py-2 text-[13px] bg-[#1C1C1A] border border-[#2B2B28] rounded-xl text-[#FFFFFF] focus:outline-none focus:border-[#FF7300]"
+                  >
+                    <option value="all">All Collections</option>
+                    {collections.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
                 </div>
-                <select
-                  aria-label="Filter by stock status"
-                  value={productStockFilter}
-                  onChange={(e) => setProductStockFilter(e.target.value as 'all' | 'low')}
-                  className="px-3.5 py-2 text-[13px] bg-[#1C1C1A] border border-[#2B2B28] rounded-xl text-[#FFFFFF] focus:outline-none focus:border-[#FF7300]"
+
+                {/* Bulk Inventory Operations Bar */}
+                <div
+                  data-testid="admin-bulk-inventory-bar"
+                  className="bg-[#141413] rounded-2xl border border-[#262624] px-4 py-3 flex flex-wrap items-center justify-between gap-3"
                 >
-                  <option value="all">All Stock Levels</option>
-                  <option value="low">Low / Out-of-Stock (&lt;{lowThreshold})</option>
-                </select>
-                <select
-                  aria-label="Filter by collection"
-                  value={productCollectionFilter}
-                  onChange={(e) => setProductCollectionFilter(e.target.value)}
-                  className="px-3.5 py-2 text-[13px] bg-[#1C1C1A] border border-[#2B2B28] rounded-xl text-[#FFFFFF] focus:outline-none focus:border-[#FF7300]"
-                >
-                  <option value="all">All Collections</option>
-                  {collections.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
+                  <div className="flex flex-wrap items-center gap-2 text-[12px]">
+                    <span className="font-mono uppercase tracking-wider text-[#8E8E87]">
+                      Bulk Inventory
+                    </span>
+                    {bulkStockNotice && (
+                      <span className="text-[#6EE7B7] font-mono text-[11px]">
+                        · {bulkStockNotice}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {onBulkUpdateStock && (
+                      <button
+                        type="button"
+                        disabled={bulkRestockBusy || lowStockHoodies.length === 0}
+                        onClick={async () => {
+                          setBulkRestockBusy(true);
+                          setBulkStockNotice(null);
+                          try {
+                            await onBulkUpdateStock(
+                              lowStockHoodies.map((h) => ({ productId: h.id, delta: 5 }))
+                            );
+                            setBulkStockNotice(
+                              `Restocked ${lowStockHoodies.length} low-stock SKU(s) (+5 units)`
+                            );
+                          } catch (err) {
+                            setBulkStockNotice(
+                              err instanceof Error ? err.message : 'Bulk restock failed.'
+                            );
+                          } finally {
+                            setBulkRestockBusy(false);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-[12px] font-semibold rounded-full bg-[#271B10] text-[#FF9D4D] border border-[#FF7300]/50 hover:bg-[#FF7300] hover:text-[#0D0D0C] disabled:opacity-45 transition-colors"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>
+                          {bulkRestockBusy
+                            ? 'Restocking...'
+                            : `Restock Low Stock (+5 · ${lowStockHoodies.length})`}
+                        </span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const rows = [
+                          ['ID', 'Name', 'Category', 'Status', 'Price_PKR', 'Total_Stock'],
+                          ...hoodies.map((p) => [
+                            p.id,
+                            `"${String(p.name || '').replace(/"/g, '""')}"`,
+                            p.category,
+                            p.status || 'Active',
+                            String(p.pricePkr),
+                            String(getTotalProductStock(p)),
+                          ]),
+                        ];
+                        const csv = rows.map((r) => r.join(',')).join('\n');
+                        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+                        const url = URL.createObjectURL(blob);
+                        const link = document.createElement('a');
+                        link.href = url;
+                        link.download = 'zorvique-inventory.csv';
+                        document.body.appendChild(link);
+                        link.click();
+                        document.body.removeChild(link);
+                        URL.revokeObjectURL(url);
+                        setBulkStockNotice(`Exported ${hoodies.length} SKUs to CSV`);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-[12px] font-semibold rounded-full bg-[#1C1C1A] text-[#F5F5F2] border border-[#2D2D2A] hover:border-[#FF7300] transition-colors"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Export Inventory CSV</span>
+                    </button>
+                  </div>
+                </div>
               </div>
 
-              {/* Dark Product Cards Grid (Matching Reference Console + <5 Warning Badges) */}
-              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
-                {filteredHoodies.map((product) => (
+              {/* Dark Product Cards Grid (Adaptive natural aspect masonry + <5 Warning Badges) */}
+              <MasonryProductGrid
+                items={filteredHoodies}
+                getKey={(product) => product.id}
+                cols={{ base: 1, md: 2, lg: 2, xl: 3 }}
+                gapClassName="gap-5"
+                renderItem={(product) => (
                   <AdminProductCard
-                    key={product.id}
                     product={product}
                     collections={collections}
                     lowStockThreshold={lowThreshold}
@@ -1690,8 +1978,8 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                     onEdit={() => openEditProductForm(product)}
                     onDelete={() => onDeleteProduct(product.id)}
                   />
-                ))}
-              </div>
+                )}
+              />
             </div>
           )}
 
@@ -1755,7 +2043,8 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                       {filteredOrders.map((order) => {
                         const whatsappUrl = buildAdminOrderWhatsAppUrl(
                           order.customer.phone,
-                          order.orderNumber
+                          order.orderNumber,
+                          renderOrderWhatsAppMessage(order, settings)
                         );
                         return (
                           <tr key={order.id} className="hover:bg-[#1A1A18]">
@@ -1767,6 +2056,11 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                               >
                                 {order.orderNumber}
                               </button>
+                              {order.assignedTo && (
+                                <span className="block mt-1 text-[10px] font-mono text-[#FF9D4D]">
+                                  Assignee: {order.assignedTo}
+                                </span>
+                              )}
                             </td>
                             <td className="py-3.5 px-4">
                               <p className="font-medium text-[#FFFFFF]">{order.customer.fullName}</p>
@@ -1890,6 +2184,17 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                       {filter.label}
                     </button>
                   ))}
+                  {onCreateReview && (
+                    <button
+                      type="button"
+                      data-testid="admin-add-review-button"
+                      onClick={openCreateReviewModal}
+                      className="inline-flex items-center gap-1.5 px-4 py-1.5 text-[12px] font-bold rounded-full bg-[#FFFFFF] text-[#0D0D0C] hover:bg-[#EFEFEA] transition-colors"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Add Review</span>
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -1900,13 +2205,17 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                     No reviews in this view
                   </p>
                   <p className="text-[13px] text-[#8E8E87]">
-                    Verified buyer reviews submitted from Order Confirmation appear here for approval.
+                    Verified buyer reviews submitted from Order Confirmation appear here for approval, or add a review manually above.
                   </p>
                 </div>
               ) : (
                 <div className="grid grid-cols-1 gap-4">
                   {filteredReviews.map((rev) => {
                     const busy = moderatingReviewId === rev.id;
+                    const isVerified =
+                      rev.verified === true ||
+                      (rev.verified === undefined &&
+                        Boolean(rev.orderNumber && rev.orderNumber !== 'ADMIN'));
                     return (
                       <article
                         key={rev.id}
@@ -1918,6 +2227,12 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                             <span className="font-mono text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-[#1C1C1A] border border-[#2D2D2A] text-[#FFFFFF]">
                               {rev.orderNumber}
                             </span>
+                            {isVerified && (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wide px-2 py-0.5 rounded bg-[#FFFFFF] text-[#0D0D0C]">
+                                <Check className="w-2.5 h-2.5" strokeWidth={3} />
+                                Verified
+                              </span>
+                            )}
                             <span
                               className={`text-[11px] font-mono uppercase px-2.5 py-0.5 rounded-full border ${
                                 rev.status === 'approved'
@@ -1942,21 +2257,49 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                           </div>
                           <div>
                             <p className="text-[14px] font-semibold text-[#FFFFFF]">
-                              The {rev.productName}
+                              {rev.productName}
                               {rev.colorName || rev.size
                                 ? ` · ${[rev.colorName, rev.size].filter(Boolean).join(', ')}`
                                 : ''}
                             </p>
                             <p className="text-[12px] text-[#A1A19A]">
-                              By {rev.customerName} · {new Date(rev.createdAt).toLocaleString('en-PK')}
+                              By {rev.customerName} · {new Date(rev.createdAt).toLocaleDateString('en-GB')}
                             </p>
                           </div>
-                          <p className="text-[13px] text-[#E5E5DF] leading-relaxed">
+                          {rev.title && (
+                            <p className="text-[13px] font-semibold text-[#F5F5F2]">
+                              {rev.title}
+                            </p>
+                          )}
+                          <p className="text-[13px] text-[#D4D4CE] leading-relaxed">
                             “{rev.comment}”
                           </p>
+                          {sanitizeReviewPhotoUrls(rev.photoUrls).length > 0 && (
+                            <div className="flex flex-wrap items-center gap-2 pt-1">
+                              {sanitizeReviewPhotoUrls(rev.photoUrls).map((pUrl, pIdx) => (
+                                <SafeImage
+                                  key={`${rev.id}-adm-p-${pIdx}`}
+                                  src={pUrl}
+                                  alt={`Review photo ${pIdx + 1}`}
+                                  className="w-12 h-12 rounded-lg object-cover border border-[#2D2D2A]"
+                                />
+                              ))}
+                            </div>
+                          )}
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          {onUpdateReview && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => openEditReviewModal(rev)}
+                              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[12px] font-semibold rounded-full bg-[#1C1C1A] text-[#FFFFFF] border border-[#2D2D2A] hover:border-[#44443F] disabled:opacity-50 transition-colors"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                              Edit
+                            </button>
+                          )}
                           {rev.status !== 'approved' && onModerateReview && (
                             <button
                               type="button"
@@ -2016,6 +2359,20 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                 </div>
               )}
             </div>
+          )}
+
+          {/* Marketing & Conversion Tab (Owner Only) */}
+          {activeTab === 'marketing' && adminRole === 'owner' && (
+            <AdminMarketingView
+              adminToken={adminToken}
+              settings={settings}
+              hoodies={hoodies}
+              onUpdateSettings={onUpdateSettings}
+              onUploadMedia={onUploadMedia}
+              onSessionExpired={() =>
+                onSignOut('Your session expired or was revoked. Please sign in again.')
+              }
+            />
           )}
 
           {/* Team Management Tab (Owner Only) */}
@@ -2285,11 +2642,11 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                               className="w-full px-3 py-2 text-[12px] bg-[#1C1C1A] border border-[#2D2D2A] rounded-lg text-[#FFFFFF]"
                             />
                             {heroArtImageUrl && (
-                              <div className="w-16 h-16 rounded-lg overflow-hidden border border-[#2D2D2A]">
+                              <div className="w-fit max-w-[112px] rounded-lg overflow-hidden border border-[#2D2D2A] bg-[#0B0B0A]">
                                 <SafeImage
                                   src={heroArtImageUrl}
                                   alt="Hero article preview"
-                                  className="w-full h-full object-cover"
+                                  className="h-20 w-auto max-w-full block"
                                 />
                               </div>
                             )}
@@ -2397,13 +2754,29 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                           </span>
                           <input
                             type="checkbox"
-                            checked={settingsForm.announcementActive}
-                            onChange={(e) =>
-                              setSettingsForm((s) => ({
-                                ...s,
-                                announcementActive: e.target.checked,
-                              }))
+                            checked={
+                              settingsForm.announcementActive &&
+                              (settingsForm.announcementBar?.enabled ?? settingsForm.announcementActive)
                             }
+                            onChange={(e) => {
+                              const nextEnabled = e.target.checked;
+                              setSettingsForm((s) => {
+                                const baseBar = normalizeAnnouncementBarSettings(
+                                  s.announcementBar,
+                                  nextEnabled,
+                                  s.announcementText
+                                );
+                                return {
+                                  ...s,
+                                  announcementActive: nextEnabled,
+                                  announcementBar: {
+                                    ...baseBar,
+                                    enabled: nextEnabled,
+                                    visible: true,
+                                  },
+                                };
+                              });
+                            }}
                             className="accent-[#FF7300]"
                           />
                         </label>
@@ -2720,11 +3093,11 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                         key={slot.field}
                         className="p-4 rounded-xl bg-[#1A1A18] border border-[#262624] space-y-3"
                       >
-                        <div className="aspect-[4/3] rounded-lg overflow-hidden bg-[#141413] border border-[#2D2D2A]">
+                        <div className="w-fit max-w-full mx-auto rounded-lg overflow-hidden bg-[#141413] border border-[#2D2D2A]">
                           <SafeImage
                             src={settingsForm[slot.field]}
                             alt={slot.label}
-                            className="w-full h-full object-cover"
+                            className="block w-auto max-w-full h-auto max-h-60"
                           />
                         </div>
                         <div className="flex items-center justify-between gap-2">
@@ -3668,6 +4041,85 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                       </div>
                     )}
                   </div>
+
+                  {/* Automated WhatsApp Order Message Templates */}
+                  <form
+                    onSubmit={handleSaveStoreSettings}
+                    data-testid="admin-whatsapp-templates-card"
+                    className="bg-[#141413] rounded-2xl border border-[#262624] p-6 space-y-5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <MessageCircle className="w-4 h-4 text-[#25D366]" />
+                          <h2 className="font-display text-lg font-bold text-[#FFFFFF]">
+                            Automated WhatsApp Order Templates
+                          </h2>
+                        </div>
+                        <p className="text-[12px] text-[#8E8E87] mt-0.5">
+                          Customize messages sent from Order Details for each dispatch stage. Variables:{' '}
+                          <span className="font-mono text-[#FF9D4D]">
+                            {'{customerName} {orderNumber} {total} {items} {city} {paymentMethod}'}
+                          </span>
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSettingsForm((s) => ({
+                            ...s,
+                            whatsappOrderTemplates: { ...DEFAULT_WHATSAPP_ORDER_TEMPLATES },
+                          }))
+                        }
+                        className="px-3.5 py-1.5 text-[11px] font-semibold rounded-full bg-[#1C1C1A] text-[#D4D4CE] border border-[#2D2D2A] hover:border-[#FF7300]"
+                      >
+                        Reset Defaults
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      {ORDER_STATUSES.map((statusKey) => {
+                        const currentTemplates = normalizeWhatsappOrderTemplates(
+                          settingsForm.whatsappOrderTemplates
+                        );
+                        return (
+                          <div key={statusKey} className="space-y-1.5">
+                            <label
+                              htmlFor={`wa-tpl-${statusKey}`}
+                              className="block text-[11px] font-mono uppercase tracking-wider text-[#D4D4CE]"
+                            >
+                              {statusKey} Status Template
+                            </label>
+                            <textarea
+                              id={`wa-tpl-${statusKey}`}
+                              rows={3}
+                              value={currentTemplates[statusKey]}
+                              onChange={(e) =>
+                                setSettingsForm((s) => ({
+                                  ...s,
+                                  whatsappOrderTemplates: {
+                                    ...normalizeWhatsappOrderTemplates(s.whatsappOrderTemplates),
+                                    [statusKey]: e.target.value,
+                                  },
+                                }))
+                              }
+                              className="w-full px-3.5 py-2 text-[12px] bg-[#1C1C1A] border border-[#2D2D2A] rounded-xl text-[#FFFFFF] focus:outline-none focus:border-[#FF7300]"
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex justify-end pt-1">
+                      <button
+                        type="submit"
+                        disabled={savingSettings}
+                        className="px-6 py-2.5 text-[13px] font-bold rounded-full bg-[#FF7300] text-[#0D0D0C] hover:bg-[#FF851F] disabled:opacity-60 transition-colors"
+                      >
+                        {savingSettings ? 'Saving...' : 'Save WhatsApp Templates'}
+                      </button>
+                    </div>
+                  </form>
                 </div>
               )}
             </div>
@@ -3677,10 +4129,289 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
 
       <AdminOrderDetailModal
         order={selectedOrderDetail}
+        settings={settings}
+        teamAssigneeOptions={teamAssigneeOptions}
         canEditStatus={adminRole === 'owner' || adminRole === 'manager'}
         onClose={() => setSelectedOrderDetail(null)}
         onUpdateStatus={onUpdateOrderStatus}
+        onUpdateWorkflow={
+          onUpdateOrderWorkflow
+            ? async (orderId, updates) => {
+                const updated = await onUpdateOrderWorkflow(orderId, updates);
+                if (updated) {
+                  setSelectedOrderDetail(updated);
+                }
+              }
+            : undefined
+        }
       />
+
+      {reviewModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={editingReview ? 'Edit review' : 'Add customer review'}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs"
+        >
+          <form
+            onSubmit={handleSaveReviewForm}
+            className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl bg-[#141413] border border-[#2D2D2A] shadow-2xl p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between gap-3 pb-3 border-b border-[#242422]">
+              <div>
+                <h2 className="font-display text-lg font-bold text-[#FFFFFF]">
+                  {editingReview ? 'Edit Review' : 'Add Customer Review'}
+                </h2>
+                <p className="text-[12px] text-[#8E8E87]">
+                  Displayed on the product page in the clean verified review layout.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReviewModalOpen(false)}
+                aria-label="Close review modal"
+                className="w-8 h-8 rounded-full bg-[#1C1C1A] border border-[#2D2D2A] text-[#A1A19A] hover:text-[#FFFFFF] inline-flex items-center justify-center"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {reviewFormError && (
+              <div className="rounded-xl bg-[#3B1816] border border-[#991B1B]/60 px-3.5 py-2.5 text-[12px] text-[#FCA5A5]">
+                {reviewFormError}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div className="sm:col-span-2">
+                <label className="block text-[11px] font-mono uppercase tracking-wider text-[#A1A19A] mb-1.5">
+                  Product
+                </label>
+                <select
+                  value={reviewFormProductId}
+                  onChange={(e) => setReviewFormProductId(e.target.value)}
+                  className="w-full px-3.5 py-2.5 text-[13px] bg-[#1C1C1A] border border-[#2D2D2A] rounded-xl text-[#FFFFFF]"
+                >
+                  {hoodies.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-mono uppercase tracking-wider text-[#A1A19A] mb-1.5">
+                  Customer Name
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={reviewFormName}
+                  onChange={(e) => setReviewFormName(e.target.value)}
+                  placeholder="e.g. Hamza Tariq"
+                  className="w-full px-3.5 py-2.5 text-[13px] bg-[#1C1C1A] border border-[#2D2D2A] rounded-xl text-[#FFFFFF]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-mono uppercase tracking-wider text-[#A1A19A] mb-1.5">
+                  Date
+                </label>
+                <input
+                  type="date"
+                  value={reviewFormDate}
+                  onChange={(e) => setReviewFormDate(e.target.value)}
+                  className="w-full px-3.5 py-2.5 text-[13px] bg-[#1C1C1A] border border-[#2D2D2A] rounded-xl text-[#FFFFFF]"
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="block text-[11px] font-mono uppercase tracking-wider text-[#A1A19A] mb-1.5">
+                  Rating
+                </label>
+                <div className="flex items-center gap-2">
+                  {[1, 2, 3, 4, 5].map((star) => (
+                    <button
+                      key={star}
+                      type="button"
+                      onClick={() => setReviewFormRating(star)}
+                      aria-label={`Set rating to ${star} stars`}
+                      className="p-1.5 rounded-lg bg-[#1C1C1A] border border-[#2D2D2A] hover:border-[#FF7300] transition-colors"
+                    >
+                      <Star
+                        className={`w-5 h-5 ${
+                          star <= reviewFormRating
+                            ? 'fill-[#FF7300] text-[#FF7300]'
+                            : 'text-[#4A4A45]'
+                        }`}
+                      />
+                    </button>
+                  ))}
+                  <span className="font-mono text-[12px] text-[#A1A19A] ml-1">
+                    {reviewFormRating}/5
+                  </span>
+                </div>
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="block text-[11px] font-mono uppercase tracking-wider text-[#A1A19A] mb-1.5">
+                  Review Title (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={reviewFormTitle}
+                  onChange={(e) => setReviewFormTitle(e.target.value)}
+                  placeholder="e.g. Best fabric quality"
+                  className="w-full px-3.5 py-2.5 text-[13px] bg-[#1C1C1A] border border-[#2D2D2A] rounded-xl text-[#FFFFFF]"
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="block text-[11px] font-mono uppercase tracking-wider text-[#A1A19A] mb-1.5">
+                  Review Comment
+                </label>
+                <textarea
+                  rows={3}
+                  required
+                  value={reviewFormComment}
+                  onChange={(e) => setReviewFormComment(e.target.value)}
+                  placeholder="Write customer feedback here..."
+                  className="w-full px-3.5 py-2.5 text-[13px] bg-[#1C1C1A] border border-[#2D2D2A] rounded-xl text-[#FFFFFF] resize-none"
+                />
+              </div>
+
+              <div className="sm:col-span-2 space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="block text-[11px] font-mono uppercase tracking-wider text-[#A1A19A]">
+                    Customer Review Photos (Optional · max 3)
+                  </label>
+                  <span className="font-mono text-[11px] text-[#8E8E87]">
+                    {reviewFormPhotoUrls.length} / 3
+                  </span>
+                </div>
+                {reviewFormPhotoUrls.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {reviewFormPhotoUrls.map((pUrl, idx) => (
+                      <div
+                        key={`${pUrl}-${idx}`}
+                        className="relative w-14 h-14 rounded-lg overflow-hidden border border-[#2D2D2A]"
+                      >
+                        <SafeImage
+                          src={pUrl}
+                          alt={`Review photo ${idx + 1}`}
+                          className="w-full h-full object-cover"
+                        />
+                        <button
+                          type="button"
+                          aria-label={`Remove review photo ${idx + 1}`}
+                          onClick={() =>
+                            setReviewFormPhotoUrls((prev) =>
+                              prev.filter((_, i) => i !== idx)
+                            )
+                          }
+                          className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-black/80 text-white inline-flex items-center justify-center"
+                        >
+                          <X className="w-2.5 h-2.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {onUploadMedia && reviewFormPhotoUrls.length < 3 && (
+                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1C1C1A] border border-dashed border-[#3D3D38] text-[12px] text-[#D4D4CE] hover:border-[#FF7300] cursor-pointer">
+                    <ImagePlus className="w-3.5 h-3.5 text-[#FF7300]" />
+                    <span>
+                      {reviewFormUploadingPhoto ? 'Uploading...' : 'Upload Customer Photo'}
+                    </span>
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      multiple
+                      disabled={reviewFormUploadingPhoto}
+                      onChange={async (e) => {
+                        const files = e.target.files;
+                        if (!files || !files.length || !onUploadMedia) return;
+                        setReviewFormUploadingPhoto(true);
+                        try {
+                          const slots = Math.max(0, 3 - reviewFormPhotoUrls.length);
+                          const uploaded: string[] = [];
+                          for (const file of Array.from(files).slice(0, slots)) {
+                            const url = await onUploadMedia(file);
+                            if (url) uploaded.push(url);
+                          }
+                          setReviewFormPhotoUrls((prev) => [...prev, ...uploaded].slice(0, 3));
+                        } catch (err) {
+                          setReviewFormError(
+                            err instanceof Error ? err.message : 'Photo upload failed.'
+                          );
+                        } finally {
+                          setReviewFormUploadingPhoto(false);
+                          e.target.value = '';
+                        }
+                      }}
+                      className="sr-only"
+                    />
+                  </label>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-mono uppercase tracking-wider text-[#A1A19A] mb-1.5">
+                  Visibility Status
+                </label>
+                <select
+                  value={reviewFormStatus}
+                  onChange={(e) => setReviewFormStatus(e.target.value as ReviewStatus)}
+                  className="w-full px-3.5 py-2.5 text-[13px] bg-[#1C1C1A] border border-[#2D2D2A] rounded-xl text-[#FFFFFF]"
+                >
+                  <option value="approved">Approved (Visible)</option>
+                  <option value="pending">Pending</option>
+                  <option value="rejected">Rejected (Hidden)</option>
+                </select>
+              </div>
+
+              <div className="flex items-end pb-1">
+                <label className="inline-flex items-start gap-2.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={reviewFormVerified}
+                    onChange={(e) => setReviewFormVerified(e.target.checked)}
+                    className="mt-0.5 accent-[#FF7300] w-4 h-4 rounded"
+                  />
+                  <span className="text-[12px] text-[#E5E5DF] leading-snug">
+                    Show <strong className="text-[#FFFFFF]">Verified</strong> badge
+                    <span className="block text-[11px] text-[#8E8E87]">
+                      Enable only for genuine verified purchases.
+                    </span>
+                  </span>
+                </label>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-[#242422]">
+              <button
+                type="button"
+                onClick={() => setReviewModalOpen(false)}
+                className="px-4 py-2 text-[12px] font-semibold rounded-full bg-[#1C1C1A] text-[#D4D4CE] border border-[#2D2D2A] hover:text-[#FFFFFF]"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={reviewFormSaving}
+                className="px-5 py-2 text-[12px] font-bold rounded-full bg-[#FF7300] text-[#0D0D0C] hover:bg-[#FF851F] disabled:opacity-50 transition-colors"
+              >
+                {reviewFormSaving
+                  ? 'Saving...'
+                  : editingReview
+                    ? 'Save Changes'
+                    : 'Add Review'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 };
@@ -3799,11 +4530,11 @@ const AdminCollectionRow: React.FC<AdminCollectionRowProps> = ({
           0{index + 1}
         </span>
         {selectedHoodie && previewUrl && (
-          <div className="w-12 h-12 rounded-xl overflow-hidden bg-[#1C1C1A] border border-[#2D2D2A] shrink-0">
+          <div className="h-12 w-auto max-w-[64px] rounded-xl overflow-hidden bg-[#1C1C1A] border border-[#2D2D2A] shrink-0">
             <SafeImage
               src={previewUrl}
               alt={selectedHoodie.name}
-              className="w-full h-full object-cover"
+              className="h-12 w-auto max-w-full block"
             />
           </div>
         )}
@@ -3947,17 +4678,26 @@ const AdminProductCard: React.FC<AdminProductCardProps> = ({
             : 'bg-[#141413] border-[#262624]'
       }`}
     >
-      {/* Top Studio Media Area (Matching Reference Console) */}
-      <div className="relative aspect-[4/3] w-full bg-[#1C1C1A] overflow-hidden">
+      {/* Top Studio Media Area (Natural aspect edge-to-edge fit, zero crop & zero blank bars) */}
+      <div className="relative w-full bg-[#111110] overflow-hidden">
         <SafeImage
           src={primaryImg}
           alt={product.name}
-          className="w-full h-full object-cover"
+          className="w-full h-auto block"
         />
 
         <div className="absolute top-3 left-3 flex items-center gap-1.5 flex-wrap">
-          <span className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-[#064E3B]/90 text-[#6EE7B7] border border-[#059669]/40 backdrop-blur-xs">
-            Published
+          <span
+            className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border backdrop-blur-xs ${
+              (product.status || 'Active') === 'Active' && product.showOnStorefront !== false
+                ? 'bg-[#064E3B]/90 text-[#6EE7B7] border-[#059669]/40'
+                : (product.status || 'Active') === 'Draft'
+                  ? 'bg-[#33240C]/90 text-[#FCD34D] border-[#92400E]/50'
+                  : 'bg-[#262624]/90 text-[#D4D4CE] border-[#52524E]/50'
+            }`}
+          >
+            {product.status || 'Active'}
+            {product.showOnStorefront === false ? ' · Hidden' : ''}
           </span>
           <span className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-[#271B10]/90 text-[#FF9D4D] border border-[#FF7300]/40 backdrop-blur-xs">
             {collectionName}

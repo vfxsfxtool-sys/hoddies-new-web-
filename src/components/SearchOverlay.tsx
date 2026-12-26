@@ -9,6 +9,7 @@ import {
   splitPKR,
 } from '../lib/commerce';
 import { HoodieProduct } from '../lib/types';
+import { getStorefrontVisibleProducts } from '../lib/marketing';
 import { SafeImage } from './SafeImage';
 
 interface SearchOverlayProps {
@@ -36,7 +37,7 @@ export const SearchOverlay: React.FC<SearchOverlayProps> = ({
   }, [open, onClose]);
 
   const results = useMemo(
-    () => filterAndSortHoodies(hoodies, { searchQuery: query }),
+    () => filterAndSortHoodies(getStorefrontVisibleProducts(hoodies), { searchQuery: query }),
     [hoodies, query]
   );
 
@@ -98,11 +99,11 @@ export const SearchOverlay: React.FC<SearchOverlayProps> = ({
                   className="w-full flex items-center justify-between gap-4 p-3 rounded-2xl hover:bg-[#EFEFEA] transition-colors text-left"
                 >
                   <div className="flex items-center gap-3.5 min-w-0">
-                    <div className="w-14 h-14 rounded-xl overflow-hidden bg-[#E7E7E1] shrink-0">
+                    <div className="h-14 w-auto max-w-[72px] rounded-xl overflow-hidden bg-[#E7E7E1] shrink-0">
                       <SafeImage
                         src={thumb}
                         alt={product.name}
-                        className="w-full h-full object-cover"
+                        className="h-14 w-auto max-w-full block"
                       />
                     </div>
                     <div className="min-w-0">

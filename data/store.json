@@ -7,8 +7,9 @@
       "heroWord": "KORA",
       "category": "Heavyweight",
       "collectionId": "col-daily-wear",
-      "pricePkr": 9800,
+      "pricePkr": 1500,
       "gsm": 480,
+      "weightUnit": "GSM",
       "fabricComposition": "100% Combed Pakistani Long-Staple Cotton",
       "fitLabel": "Boxy Dropped Shoulder",
       "shortDescription": "A 480 GSM loop-back French terry hoodie with a structured double-lined hood, knitted in Faisalabad.",
@@ -17,7 +18,7 @@
       "featuredInHero": true,
       "isNewArrival": true,
       "isBestSeller": true,
-      "stock": 43,
+      "stock": 42,
       "sizes": [
         "XS",
         "S",
@@ -77,7 +78,297 @@
       "primaryImageUrl": "/src/assets/images/hoodie_kora_chalk_1795369647536.jpg",
       "images": [
         "/src/assets/images/hoodie_kora_chalk_1795369647536.jpg"
-      ]
+      ],
+      "status": "Active",
+      "showOnStorefront": true
+    },
+    {
+      "id": "zrv-my21bf7a",
+      "slug": "men-hooded-casual-jacket-autumn-new-style",
+      "name": "Men Hooded Casual Jacket Autumn New Style",
+      "heroWord": "MENHOODEDC",
+      "category": "Heavyweight",
+      "collectionId": "col-streetwear",
+      "pricePkr": 9999,
+      "compareAtPkr": 13999,
+      "gsm": 400,
+      "weightValue": 400,
+      "weightUnit": "g",
+      "fabricComposition": "Cotton Polyester Blend",
+      "fitLabel": "Boxy Dropped Shoulder",
+      "shortDescription": "A 400 g heavyweight hoodie knitted in Faisalabad.",
+      "editorialNote": "Crafted in small batches for year-round wear across Pakistan.",
+      "badge": "Limited Run",
+      "featuredInHero": false,
+      "isNewArrival": true,
+      "isBestSeller": false,
+      "stock": 169,
+      "sizes": [
+        "M",
+        "L",
+        "XL",
+        "XXL",
+        "3XL",
+        "4XL",
+        "5XL"
+      ],
+      "specs": {
+        "weight": "400 g",
+        "cotton": "Cotton Polyester Blend",
+        "shrinkage": "Pre-shrunk"
+      },
+      "variants": [
+        {
+          "id": "var-my20tj54-0",
+          "colorName": "KHAKHI",
+          "swatchHex": "#eee8d3",
+          "imageUrl": "https://ovlxgmzchltegcbuqflf.supabase.co/storage/v1/object/public/cb364620-589f-4129-a065-9392761d6a88/uploads/zrv-my216maq-ddb01454.jpg",
+          "sku": "ZRV-ATUM-KHA",
+          "sizeInventory": [
+            {
+              "size": "M",
+              "stock": 12,
+              "available": true
+            },
+            {
+              "size": "L",
+              "stock": 11,
+              "available": true
+            },
+            {
+              "size": "XL",
+              "stock": 13,
+              "available": true
+            },
+            {
+              "size": "XXL",
+              "stock": 12,
+              "available": true
+            },
+            {
+              "size": "3XL",
+              "stock": 14,
+              "available": true
+            },
+            {
+              "size": "4XL",
+              "stock": 10,
+              "available": true
+            },
+            {
+              "size": "5XL",
+              "stock": 10,
+              "available": true
+            }
+          ],
+          "stock": 82
+        },
+        {
+          "id": "var-my4ugjf5-1",
+          "colorName": "Color 2",
+          "swatchHex": "#0f71cc",
+          "imageUrl": "https://ovlxgmzchltegcbuqflf.supabase.co/storage/v1/object/public/cb364620-589f-4129-a065-9392761d6a88/uploads/zrv-my4uh3pr-75666d33.jpg",
+          "images": [
+            "https://ovlxgmzchltegcbuqflf.supabase.co/storage/v1/object/public/cb364620-589f-4129-a065-9392761d6a88/uploads/zrv-my4uh3pr-75666d33.jpg"
+          ],
+          "sizeInventory": [
+            {
+              "size": "M",
+              "stock": 5,
+              "available": true
+            },
+            {
+              "size": "L",
+              "stock": 5,
+              "available": true
+            },
+            {
+              "size": "XL",
+              "stock": 5,
+              "available": true
+            },
+            {
+              "size": "XXL",
+              "stock": 5,
+              "available": true
+            },
+            {
+              "size": "3XL",
+              "stock": 5,
+              "available": true
+            },
+            {
+              "size": "4XL",
+              "stock": 5,
+              "available": true
+            },
+            {
+              "size": "5XL",
+              "stock": 5,
+              "available": true
+            }
+          ],
+          "stock": 35
+        },
+        {
+          "id": "var-my4ugkbl-2",
+          "colorName": "Color 3",
+          "swatchHex": "#1a1a1a",
+          "imageUrl": "https://ovlxgmzchltegcbuqflf.supabase.co/storage/v1/object/public/cb364620-589f-4129-a065-9392761d6a88/uploads/zrv-my4uh9g5-e309e56d.jpg",
+          "images": [
+            "https://ovlxgmzchltegcbuqflf.supabase.co/storage/v1/object/public/cb364620-589f-4129-a065-9392761d6a88/uploads/zrv-my4uh9g5-e309e56d.jpg"
+          ],
+          "sizeInventory": [
+            {
+              "size": "M",
+              "stock": 6,
+              "available": true
+            },
+            {
+              "size": "L",
+              "stock": 10,
+              "available": true
+            },
+            {
+              "size": "XL",
+              "stock": 8,
+              "available": true
+            },
+            {
+              "size": "XXL",
+              "stock": 7,
+              "available": true
+            },
+            {
+              "size": "3XL",
+              "stock": 7,
+              "available": true
+            },
+            {
+              "size": "4XL",
+              "stock": 6,
+              "available": true
+            },
+            {
+              "size": "5XL",
+              "stock": 8,
+              "available": true
+            }
+          ],
+          "stock": 52
+        }
+      ],
+      "defaultVariantId": "var-my20tj54-0",
+      "primaryImageUrl": "https://ovlxgmzchltegcbuqflf.supabase.co/storage/v1/object/public/cb364620-589f-4129-a065-9392761d6a88/uploads/zrv-my216maq-ddb01454.jpg",
+      "images": [
+        "https://ovlxgmzchltegcbuqflf.supabase.co/storage/v1/object/public/cb364620-589f-4129-a065-9392761d6a88/uploads/zrv-my216maq-ddb01454.jpg"
+      ],
+      "recommendations": {
+        "betterDealEnabled": true,
+        "similarProductsEnabled": true,
+        "betterDealProductIds": [],
+        "similarProductIds": []
+      },
+      "status": "Active",
+      "showOnStorefront": true
+    },
+    {
+      "id": "zrv-my4us57o",
+      "slug": "men-amiri-fleece-graphic-track-suit",
+      "name": "Men Amiri Fleece Graphic Track Suit",
+      "heroWord": "MENAMIRIFL",
+      "category": "Essential",
+      "collectionId": "col-daily-wear",
+      "pricePkr": 2399,
+      "compareAtPkr": 2798,
+      "gsm": 240,
+      "weightValue": 240,
+      "weightUnit": "g",
+      "fabricComposition": "Fleece",
+      "fitLabel": "Boxy Dropped Shoulder",
+      "shortDescription": "A 240 g heavyweight hoodie knitted in Faisalabad.",
+      "editorialNote": "Crafted in small batches for year-round wear across Pakistan.",
+      "badge": "New",
+      "featuredInHero": false,
+      "isNewArrival": true,
+      "isBestSeller": false,
+      "stock": 106,
+      "sizes": [
+        "M",
+        "L",
+        "XL"
+      ],
+      "specs": {
+        "weight": "240 g",
+        "cotton": "Fleece",
+        "shrinkage": "Pre-shrunk"
+      },
+      "variants": [
+        {
+          "id": "var-my4ukd0h-0",
+          "colorName": "WHITE",
+          "swatchHex": "#EDEBE4",
+          "imageUrl": "https://ovlxgmzchltegcbuqflf.supabase.co/storage/v1/object/public/cb364620-589f-4129-a065-9392761d6a88/uploads/zrv-my4un8mo-f8bca4b8.jpg",
+          "sizeInventory": [
+            {
+              "size": "M",
+              "stock": 17,
+              "available": true
+            },
+            {
+              "size": "L",
+              "stock": 19,
+              "available": true
+            },
+            {
+              "size": "XL",
+              "stock": 15,
+              "available": true
+            }
+          ],
+          "stock": 51
+        },
+        {
+          "id": "var-my4unka8-1",
+          "colorName": "BLACK",
+          "swatchHex": "#181817",
+          "imageUrl": "https://ovlxgmzchltegcbuqflf.supabase.co/storage/v1/object/public/cb364620-589f-4129-a065-9392761d6a88/uploads/zrv-my4ur154-3af799c7.jpg",
+          "images": [
+            "https://ovlxgmzchltegcbuqflf.supabase.co/storage/v1/object/public/cb364620-589f-4129-a065-9392761d6a88/uploads/zrv-my4ur154-3af799c7.jpg"
+          ],
+          "sizeInventory": [
+            {
+              "size": "M",
+              "stock": 17,
+              "available": true
+            },
+            {
+              "size": "L",
+              "stock": 19,
+              "available": true
+            },
+            {
+              "size": "XL",
+              "stock": 19,
+              "available": true
+            }
+          ],
+          "stock": 55
+        }
+      ],
+      "defaultVariantId": "var-my4ukd0h-0",
+      "primaryImageUrl": "https://ovlxgmzchltegcbuqflf.supabase.co/storage/v1/object/public/cb364620-589f-4129-a065-9392761d6a88/uploads/zrv-my4un8mo-f8bca4b8.jpg",
+      "images": [
+        "https://ovlxgmzchltegcbuqflf.supabase.co/storage/v1/object/public/cb364620-589f-4129-a065-9392761d6a88/uploads/zrv-my4un8mo-f8bca4b8.jpg"
+      ],
+      "recommendations": {
+        "betterDealEnabled": true,
+        "similarProductsEnabled": true,
+        "betterDealProductIds": [],
+        "similarProductIds": []
+      },
+      "status": "Active",
+      "showOnStorefront": true
     },
     {
       "id": "zrv-vesper",
@@ -86,8 +377,9 @@
       "heroWord": "VESPER",
       "category": "Zip-Up",
       "collectionId": "col-gym-wear",
-      "pricePkr": 11400,
+      "pricePkr": 1799,
       "gsm": 500,
+      "weightUnit": "GSM",
       "fabricComposition": "100% Brushed Heavy Cotton Fleece",
       "fitLabel": "Cropped Boxy Zip",
       "shortDescription": "A 500 GSM full-zip silhouette with a two-way brushed metal zipper and reinforced kangaroo pockets.",
@@ -135,7 +427,9 @@
       "primaryImageUrl": "/src/assets/images/hoodie_vesper_obsidian_1795369647720.jpg",
       "images": [
         "/src/assets/images/hoodie_vesper_obsidian_1795369647720.jpg"
-      ]
+      ],
+      "status": "Active",
+      "showOnStorefront": true
     },
     {
       "id": "zrv-mx1uypxm",
@@ -279,7 +573,9 @@
         "similarProductsEnabled": true,
         "betterDealProductIds": [],
         "similarProductIds": []
-      }
+      },
+      "status": "Active",
+      "showOnStorefront": true
     },
     {
       "id": "zrv-monolith",
@@ -288,8 +584,9 @@
       "heroWord": "MONOLITH",
       "category": "Oversized",
       "collectionId": "col-streetwear",
-      "pricePkr": 10500,
+      "pricePkr": 1500,
       "gsm": 520,
+      "weightUnit": "GSM",
       "fabricComposition": "100% Ultra-Dense Loopback Cotton",
       "fitLabel": "Architectural Oversized",
       "shortDescription": "Our densest 520 GSM architectural pullover featuring zero-drawcord collar and extra-wide 2x2 ribbing.",
@@ -344,7 +641,9 @@
       "primaryImageUrl": "/src/assets/images/hoodie_monolith_slate_1795369648326.jpg",
       "images": [
         "/src/assets/images/hoodie_monolith_slate_1795369648326.jpg"
-      ]
+      ],
+      "status": "Active",
+      "showOnStorefront": true
     },
     {
       "id": "zrv-drift",
@@ -353,8 +652,9 @@
       "heroWord": "DRIFT",
       "category": "Essential",
       "collectionId": "col-essentials",
-      "pricePkr": 8600,
+      "pricePkr": 1500,
       "gsm": 420,
+      "weightUnit": "GSM",
       "fabricComposition": "100% Breathable Mid-Heavy French Terry",
       "fitLabel": "Relaxed Everyday",
       "shortDescription": "A garment-dyed 420 GSM year-round French terry hoodie designed for transitional weather and daily transit.",
@@ -413,7 +713,9 @@
       "primaryImageUrl": "/src/assets/images/hoodie_drift_cobalt_1795369648190.jpg",
       "images": [
         "/src/assets/images/hoodie_drift_cobalt_1795369648190.jpg"
-      ]
+      ],
+      "status": "Active",
+      "showOnStorefront": true
     },
     {
       "id": "zrv-onyx",
@@ -422,9 +724,10 @@
       "heroWord": "DUNE",
       "category": "Oversized",
       "collectionId": "col-oversized",
-      "pricePkr": 9400,
+      "pricePkr": 1500,
       "compareAtPkr": 10800,
       "gsm": 460,
+      "weightUnit": "GSM",
       "fabricComposition": "100% Enzyme-Washed Organic Cotton",
       "fitLabel": "Raglan Relaxed",
       "shortDescription": "Sun-washed desert sand pullover with raglan sleeves and tonal flatlock stitching throughout.",
@@ -468,7 +771,9 @@
       "primaryImageUrl": "/src/assets/images/hoodie_onyx_sand_1795369647003.jpg",
       "images": [
         "/src/assets/images/hoodie_onyx_sand_1795369647003.jpg"
-      ]
+      ],
+      "status": "Active",
+      "showOnStorefront": true
     },
     {
       "id": "zrv-solstice",
@@ -477,8 +782,9 @@
       "heroWord": "SOLSTICE",
       "category": "Heavyweight",
       "collectionId": "col-streetwear",
-      "pricePkr": 9900,
+      "pricePkr": 1500,
       "gsm": 480,
+      "weightUnit": "GSM",
       "fabricComposition": "100% Double-Knit Combed Cotton",
       "fitLabel": "Boxy Tailored",
       "shortDescription": "Rich terracotta-dyed 480 GSM hoodie with reinforced double-needle seams and clean minimal silhouette.",
@@ -522,7 +828,9 @@
       "primaryImageUrl": "/src/assets/images/hoodie_kora_clay_1795369647637.jpg",
       "images": [
         "/src/assets/images/hoodie_kora_clay_1795369647637.jpg"
-      ]
+      ],
+      "status": "Active",
+      "showOnStorefront": true
     },
     {
       "id": "zrv-mx6gorbu",
@@ -604,7 +912,9 @@
         "similarProductsEnabled": true,
         "betterDealProductIds": [],
         "similarProductIds": []
-      }
+      },
+      "status": "Active",
+      "showOnStorefront": true
     },
     {
       "id": "zrv-canopy",
@@ -613,8 +923,9 @@
       "heroWord": "CANOPY",
       "category": "Essential",
       "collectionId": "col-gym-wear",
-      "pricePkr": 8900,
+      "pricePkr": 1500,
       "gsm": 440,
+      "weightUnit": "GSM",
       "fabricComposition": "100% Ring-Spun Loopback Terry",
       "fitLabel": "Everyday Relaxed",
       "shortDescription": "Forest-toned 440 GSM hoodie balancing breathable loopback interior with crisp matte outer jersey.",
@@ -660,7 +971,9 @@
       "primaryImageUrl": "/src/assets/images/hoodie_kora_moss_1795369648281.jpg",
       "images": [
         "/src/assets/images/hoodie_kora_moss_1795369648281.jpg"
-      ]
+      ],
+      "status": "Active",
+      "showOnStorefront": true
     },
     {
       "id": "zrv-atelier",
@@ -669,8 +982,9 @@
       "heroWord": "ATELIER",
       "category": "Heavyweight",
       "collectionId": "col-daily-wear",
-      "pricePkr": 10200,
+      "pricePkr": 1500,
       "gsm": 490,
+      "weightUnit": "GSM",
       "fabricComposition": "100% Supima-Grade Combed Fleece",
       "fitLabel": "Structured Boxy",
       "shortDescription": "Signature unbrushed chalk fleece engineered in Faisalabad with wide ribbed cuffs and zero-pill exterior.",
@@ -714,7 +1028,9 @@
       "primaryImageUrl": "/src/assets/images/hoodie_kora_chalk_1795369647536.jpg",
       "images": [
         "/src/assets/images/hoodie_kora_chalk_1795369647536.jpg"
-      ]
+      ],
+      "status": "Active",
+      "showOnStorefront": true
     }
   ],
   "collections": [
@@ -755,6 +1071,114 @@
     }
   ],
   "orders": [
+    {
+      "id": "ord-my4xmixj",
+      "orderNumber": "ZRV-1051",
+      "createdAt": "2026-12-26T21:29:12.534Z",
+      "status": "Pending",
+      "customer": {
+        "fullName": "Hira Malik",
+        "phone": "03009876543",
+        "email": "hira@example.pk",
+        "city": "Islamabad",
+        "address": "House 22, Street 4, F-7/2",
+        "postalCode": "44000",
+        "paymentMethod": "COD",
+        "promoCode": "",
+        "notes": ""
+      },
+      "items": [
+        {
+          "key": "zrv-kora::kora-chalk::L",
+          "productId": "zrv-kora",
+          "productName": "Kora",
+          "category": "Heavyweight",
+          "variantId": "kora-chalk",
+          "sku": "ZRV-KORA-CHA",
+          "colorName": "Chalk / Raw",
+          "imageUrl": "/src/assets/images/hoodie_kora_chalk_1795369647536.jpg",
+          "size": "L",
+          "pricePkr": 1500,
+          "quantity": 1
+        }
+      ],
+      "subtotalPkr": 1500,
+      "discountedSubtotalPkr": 1500,
+      "shippingPkr": 250,
+      "totalPkr": 1750,
+      "trackingToken": "09b86ed492cfac824823ecb15767aaf8",
+      "stockRestored": false,
+      "statusHistory": [
+        {
+          "status": "Pending",
+          "at": "2026-12-26T21:29:12.534Z",
+          "actor": "customer",
+          "note": "Order placed via ZORVIQUE checkout"
+        }
+      ]
+    },
+    {
+      "id": "ord-my4x1mzt",
+      "orderNumber": "ZRV-1050",
+      "createdAt": "2026-12-26T21:12:58.025+00:00",
+      "status": "Pending",
+      "customer": {
+        "city": "Lahore",
+        "email": "vfxsfxtool@gmail.com",
+        "notes": "",
+        "phone": "03150484654",
+        "address": "mirza street",
+        "fullName": "Vfxsfx Tool",
+        "promoCode": "",
+        "postalCode": "54000",
+        "paymentMethod": "COD"
+      },
+      "items": [
+        {
+          "key": "zrv-my21bf7a::var-my20tj54-0::L",
+          "sku": "ZRV-ATUM-KHA",
+          "size": "L",
+          "category": "Heavyweight",
+          "imageUrl": "https://ovlxgmzchltegcbuqflf.supabase.co/storage/v1/object/public/cb364620-589f-4129-a065-9392761d6a88/uploads/zrv-my216maq-ddb01454.jpg",
+          "pricePkr": 9999,
+          "quantity": 1,
+          "colorName": "KHAKHI",
+          "productId": "zrv-my21bf7a",
+          "variantId": "var-my20tj54-0",
+          "productName": "Men Hooded Casual Jacket Autumn New Style",
+          "compareAtPkr": 13999
+        }
+      ],
+      "subtotalPkr": 9999,
+      "discountPkr": 400,
+      "discountType": "fixed",
+      "discountedSubtotalPkr": 9599,
+      "thresholdMinSubtotalPkr": 6000,
+      "rewardSnapshot": {
+        "discountTitle": "PKR 400 OFF",
+        "discountAmountPkr": 400,
+        "discountRewardType": "fixed_discount",
+        "discountMilestoneId": "rw-tier-1",
+        "freeShippingUnlocked": true,
+        "unlockedMilestoneIds": [
+          "rw-free-shipping",
+          "rw-tier-1"
+        ],
+        "freeShippingMilestoneId": "rw-free-shipping",
+        "discountTargetSubtotalPkr": 6000
+      },
+      "shippingPkr": 0,
+      "totalPkr": 9599,
+      "trackingToken": "dfd13143ff917d3db0e07620571d04aa",
+      "statusHistory": [
+        {
+          "at": "2026-12-26T21:12:58.025Z",
+          "note": "Order placed via ZORVIQUE checkout",
+          "actor": "customer",
+          "status": "Pending"
+        }
+      ]
+    },
     {
       "id": "ord-mx259d50",
       "orderNumber": "ZRV-1049",
@@ -1251,14 +1675,167 @@
       ]
     }
   ],
-  "subscribers": [],
+  "subscribers": [
+    "verify-smoke-test@zorvique-local.invalid"
+  ],
+  "subscriberRecords": [],
+  "emailCampaigns": [],
   "settings": {
     "brandName": "ZORVIQUE",
     "heroOriginLine1": "Designed in Lahore.",
     "heroOriginLine2": "Crafted in Faisalabad.",
     "heroAutoRotate": false,
-    "announcementActive": false,
-    "announcementText": "Free shipping over PKR 12,000 · Cash on Delivery & JazzCash/Easypaisa nationwide",
+    "announcementActive": true,
+    "announcementText": "Easy Returns And Exchanges",
+    "announcementBar": {
+      "enabled": true,
+      "visible": true,
+      "messages": [
+        {
+          "id": "ann-legacy-1",
+          "text": "Easy Returns And Exchanges",
+          "icon": "♻️",
+          "enabled": true
+        },
+        {
+          "id": "ann-free-delivery",
+          "text": "Unlock Free Shipping Above 3,999 PKR",
+          "icon": "🚚",
+          "linkUrl": "#new-arrivals",
+          "enabled": true
+        },
+        {
+          "id": "ann-new-collection",
+          "text": "Swift Customer Support",
+          "icon": "📞",
+          "linkUrl": "#collections",
+          "enabled": true
+        }
+      ],
+      "direction": "down",
+      "speedSeconds": 22,
+      "backgroundColor": "#0A0A0A",
+      "textColor": "#FFFFFF",
+      "fontSizePx": 12,
+      "fontWeight": "500",
+      "startDate": "",
+      "endDate": "",
+      "visibility": "both",
+      "dismissible": false
+    },
+    "newsletterPopup": {
+      "enabled": true,
+      "delaySeconds": 5,
+      "frequency": "once_per_session",
+      "visibility": "both",
+      "heading": "Never Miss a Sale!",
+      "description": "Subscribe to receive new collection updates, exclusive offers, and special promotions.",
+      "imageUrl": "",
+      "backgroundColor": "#F7F7F5",
+      "textColor": "#111111",
+      "accentColor": "#FF7300",
+      "buttonText": "Subscribe Now",
+      "inputPlaceholder": "Enter your email address",
+      "closeLabel": "Maybe Later",
+      "privacyText": "By subscribing you agree to receive ZORVIQUE emails. Unsubscribe anytime."
+    },
+    "socialProof": {
+      "enabled": true,
+      "mode": "verified_with_promo_fallback",
+      "position": "bottom-left",
+      "animation": "slide",
+      "visibility": "both",
+      "intervalSeconds": 10,
+      "minIntervalSeconds": 10,
+      "maxIntervalSeconds": 10,
+      "intervalMinutes": 0,
+      "sequentialRotation": true,
+      "displayDurationSeconds": 4,
+      "maxOrderAgeHours": 720,
+      "timeAgoMode": "random_minutes",
+      "displayTimeMinutes": [
+        3,
+        4,
+        5,
+        6,
+        7,
+        10,
+        12
+      ],
+      "rotateCitiesRandomly": true,
+      "approvedCities": [
+        "Mirpur",
+        "Lahore",
+        "Karachi",
+        "Islamabad",
+        "Rawalpindi",
+        "Faisalabad",
+        "Multan",
+        "Gujranwala",
+        "Sialkot",
+        "Peshawar",
+        "Hyderabad",
+        "Quetta",
+        "Abbottabad",
+        "Bahawalpur",
+        "Sargodha",
+        "Gujrat",
+        "Mardan",
+        "Sukkur",
+        "Sahiwal",
+        "Rahim Yar Khan"
+      ],
+      "promoTemplates": [],
+      "verifiedPrefix": "Someone purchased a",
+      "promoPrefix": "Featured pick",
+      "showEyeIcon": true,
+      "showTimeAndCity": true,
+      "backgroundColor": "#FFFFFF",
+      "textColor": "#111111",
+      "accentColor": "#7A7A75"
+    },
+    "navigationMenu": [
+      {
+        "id": "nav-shop",
+        "label": "Shop All Hoodies",
+        "type": "page",
+        "target": "shop",
+        "enabled": true,
+        "subtitle": "Full collection"
+      },
+      {
+        "id": "nav-collections",
+        "label": "Collections",
+        "type": "section",
+        "target": "collections",
+        "enabled": true,
+        "subtitle": "Explore silhouettes"
+      },
+      {
+        "id": "nav-new-arrivals",
+        "label": "New Arrivals",
+        "type": "section",
+        "target": "new-arrivals",
+        "enabled": true,
+        "subtitle": "Latest drops"
+      },
+      {
+        "id": "nav-best-sellers",
+        "label": "Best Sellers",
+        "type": "section",
+        "target": "best-sellers",
+        "enabled": true,
+        "subtitle": "Customer favorites"
+      },
+      {
+        "id": "nav-about",
+        "label": "About & Faisalabad Mills",
+        "type": "section",
+        "target": "craftsmanship",
+        "enabled": true,
+        "subtitle": "Our craft story"
+      }
+    ],
     "showBrandStatement": true,
     "showNewArrivals": true,
     "showCollectionsCampaign": true,
@@ -1274,13 +1851,13 @@
     "atelierStory": "Faisalabad has woven cotton for the world for generations. Our two partner family mills sit fifteen minutes apart—knitting, dyeing, cutting, and finishing every ZORVIQUE hoodie in small batches.",
     "craftFeaturedProductId": "zrv-kora",
     "wornAllDayProductId": "zrv-kora",
-    "brandStatementImage1": "/src/assets/images/lifestyle_lahore_street_1795369648656.jpg",
-    "brandStatementImage2": "/src/assets/images/lifestyle_islamabad_motion_1795369647731.jpg",
-    "collectionCard1Image": "/src/assets/images/lifestyle_lahore_street_1795369648656.jpg",
-    "collectionCard2Image": "/src/assets/images/hoodie_vesper_obsidian_1795369647720.jpg",
-    "collectionCard3Image": "/src/assets/images/lifestyle_islamabad_motion_1795369647731.jpg",
+    "brandStatementImage1": "https://ovlxgmzchltegcbuqflf.supabase.co/storage/v1/object/public/cb364620-589f-4129-a065-9392761d6a88/uploads/zrv-my4veted-70b022fd.jpg",
+    "brandStatementImage2": "https://ovlxgmzchltegcbuqflf.supabase.co/storage/v1/object/public/cb364620-589f-4129-a065-9392761d6a88/uploads/zrv-my4vc85s-9ef6a447.jpg",
+    "collectionCard1Image": "https://ovlxgmzchltegcbuqflf.supabase.co/storage/v1/object/public/cb364620-589f-4129-a065-9392761d6a88/uploads/zrv-my4v26kr-9de86f43.jpg",
+    "collectionCard2Image": "https://ovlxgmzchltegcbuqflf.supabase.co/storage/v1/object/public/cb364620-589f-4129-a065-9392761d6a88/uploads/zrv-my1ylj7u-880f4502.jpg",
+    "collectionCard3Image": "https://ovlxgmzchltegcbuqflf.supabase.co/storage/v1/object/public/cb364620-589f-4129-a065-9392761d6a88/uploads/zrv-my0jimwa-8e8e196e.jpg",
     "atelierMainImage": "/src/assets/images/lifestyle_studio_atelier_1795369648371.jpg",
-    "atelierDetailImage": "/src/assets/images/hoodie_onyx_sand_1795369647003.jpg",
+    "atelierDetailImage": "https://ovlxgmzchltegcbuqflf.supabase.co/storage/v1/object/public/cb364620-589f-4129-a065-9392761d6a88/uploads/zrv-my1z6zk9-6bb12db7.jpg",
     "freeShippingThresholdPkr": 3999,
     "standardShippingPkr": 250,
     "lowStockThreshold": 5,
@@ -1334,6 +1911,13 @@
     "paymentAccountHolder": "MUHAMMAD IQBAL",
     "paymentAccountNumber": "03084540977",
     "whatsappNumber": "923084540977",
+    "whatsappOrderTemplates": {
+      "Pending": "Assalam-o-Alaikum {customerName}! This is {brandName}. We received your order #{orderNumber} ({items}) for {total}. Please reply YES to confirm dispatch to {city}.",
+      "Confirmed": "Assalam-o-Alaikum {customerName}! Great news — your {brandName} order #{orderNumber} ({total}) is confirmed and being QC-packed at our Faisalabad studio for {city}.",
+      "Dispatched": "Assalam-o-Alaikum {customerName}! Your {brandName} parcel #{orderNumber} is dispatched to {city} ({address}). Total payable ({paymentMethod}): {total}.",
+      "Delivered": "Assalam-o-Alaikum {customerName}! Your {brandName} order #{orderNumber} has been delivered. Hope the heavyweight fleece fits perfectly — let us know if you need a size swap.",
+      "Cancelled": "Assalam-o-Alaikum {customerName}, your {brandName} order #{orderNumber} has been cancelled as requested. Message us anytime if you would like to reorder."
+    },
     "supportHours": "Mon to Sat, 10 am to 7 pm PKT",
     "footerTagline": "Minimalist heavyweight hoodies designed in Lahore and crafted in Faisalabad, Pakistan.",
     "footerCopyright": "© 2026 ZORVIQUE Apparel Pvt. Designed in Lahore. Crafted in Faisalabad."
@@ -1358,6 +1942,39 @@
     }
   ],
   "adminSessions": [
+    {
+      "id": "sess-mxz8kn77-b3cf8026",
+      "memberId": "owner",
+      "email": "vfxsfxtool@gmail.com",
+      "role": "owner",
+      "tokenVersion": 1,
+      "createdAt": "2026-12-22T21:49:03.475Z",
+      "lastActiveAt": "2026-12-22T21:51:05.113Z",
+      "expiresAt": "2026-12-23T09:49:03.475Z",
+      "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
+    },
+    {
+      "id": "sess-mxz8g44v-53943661",
+      "memberId": "owner",
+      "email": "vfxsfxtool@gmail.com",
+      "role": "owner",
+      "tokenVersion": 1,
+      "createdAt": "2026-12-22T21:45:32.142Z",
+      "lastActiveAt": "2026-12-22T21:45:43.850Z",
+      "expiresAt": "2026-12-23T09:45:32.143Z",
+      "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
+    },
+    {
+      "id": "sess-mxz89b2s-3b0e5292",
+      "memberId": "owner",
+      "email": "vfxsfxtool@gmail.com",
+      "role": "owner",
+      "tokenVersion": 1,
+      "createdAt": "2026-12-22T21:40:14.548Z",
+      "lastActiveAt": "2026-12-22T21:44:56.327Z",
+      "expiresAt": "2026-12-23T09:40:14.548Z",
+      "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
+    },
     {
       "id": "sess-mxdmykqo-269aee49",
       "memberId": "mgr-primary-default",

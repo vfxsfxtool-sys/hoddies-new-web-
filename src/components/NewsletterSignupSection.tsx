@@ -32,7 +32,11 @@ export const NewsletterSignupSection: React.FC<NewsletterSignupSectionProps> = (
       const res = await fetch('/api/newsletter', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: validation.email }),
+        body: JSON.stringify({
+          email: validation.email,
+          source: 'homepage',
+          consentAccepted: true,
+        }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {

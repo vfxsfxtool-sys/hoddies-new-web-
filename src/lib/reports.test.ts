@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { INITIAL_HOODIES } from './catalog';
-import { computeCustomerGrowthTrends, computeSalesReport } from './reports';
+import { computeCustomerGrowthTrends, computeInventoryHealthSummary, computeSalesReport } from './reports';
 import { CustomerAccountRecord, OrderRecord } from './types';
 
 const NOW = new Date('2026-12-03T12:00:00.000Z');
@@ -220,3 +220,21 @@ test('computeCustomerGrowthTrends aggregates cumulative, new, and repeat custome
   assert.equal(thirtyDays.trends.length, 30);
   assert.equal(thirtyDays.trends[thirtyDays.trends.length - 1].cumulativeCustomers, 4);
 });
+
+test('computeInventoryHealthSummary calculates valuation, low stock risk, and COD/digital payment mix', () => {
+  const customProducts = [
+    { ...INITIAL_HOODIES[0], stock: 2, variants: [{ ...INITIAL_HOODIES[0].variants[0], stock: 2, sizeInventory: [{ size: 'M', stock: 2, available: true }] }] },
+    { ...INITIAL_HOODIES[1], stock: 0, variants: [{ ...INITIAL_HOODIES[1].variants[0], stock: 0, sizeInventory: [{ size: 'L', stock: 0, available: true }] }] },
+    { ...INITIAL_HOODIES[2], stock: 20, variants: [{ ...INITIAL_HOODIES[2].variants[0], stock: 20, sizeInventory: [{ size: 'XL', stock: 20, available: true }] }] },
+  ];
+  const summary = computeInventoryHealthSummary(customProducts, SAMPLE_ORDERS, 5);
+  assert.equal(summary.totalSkus, 3);
+  assert.equal(summary.totalUnits, 22);
+  assert.equal(summary.outOfStockCount, 1);
+  assert.equal(summary.lowStockCount, 1);
+  assert.equal(summary.lowStockProducts.length, 2);
+  assert.equal(summary.paymentMix.codOrders, 2);
+  assert.equal(summary.paymentMix.digitalOrders, 1);
+  assert.equal(summary.paymentMix.codSharePct, 67);
+});
+

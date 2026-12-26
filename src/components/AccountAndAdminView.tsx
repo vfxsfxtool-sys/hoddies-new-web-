@@ -1,7 +1,8 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   ArrowLeft,
   Ban,
+  Bookmark,
   CheckCircle2,
   Clock,
   Heart,
@@ -9,10 +10,12 @@ import {
   LogOut,
   Package,
   RefreshCw,
+  RotateCcw,
   Search,
   ShoppingBag,
   Trash2,
   Truck,
+  X,
 } from 'lucide-react';
 import {
   formatPKR,
@@ -21,20 +24,28 @@ import {
   getPrimaryProductImage,
   getTotalProductStock,
   getVariantStock,
+  normalizeSavedAddresses,
+  removeSavedAddress,
 } from '../lib/commerce';
 import {
   CustomerUser,
   HoodieProduct,
   OrderRecord,
   OrderStatus,
+  SavedDeliveryAddress,
   WishlistItem,
 } from '../lib/types';
 import { SafeImage } from './SafeImage';
+
+const SAVED_ADDRESSES_STORAGE_KEY = 'zorvique_saved_addresses_v1';
 
 interface AccountAndAdminViewProps {
   customerUser?: CustomerUser | null;
   wishlistItems?: WishlistItem[];
   hoodies?: HoodieProduct[];
+  repeatOrderNotice?: string | null;
+  onClearRepeatOrderNotice?: () => void;
+  onRepeatOrder?: (order: OrderRecord) => void;
   onOpenCustomerAuth?: () => void;
   onCustomerLogout?: () => void;
   onRemoveWishlist?: (productId: string) => void;
@@ -53,6 +64,9 @@ export const AccountAndAdminView: React.FC<AccountAndAdminViewProps> = ({
   customerUser = null,
   wishlistItems = [],
   hoodies = [],
+  repeatOrderNotice = null,
+  onClearRepeatOrderNotice,
+  onRepeatOrder,
   onOpenCustomerAuth,
   onCustomerLogout,
   onRemoveWishlist,
@@ -73,6 +87,50 @@ export const AccountAndAdminView: React.FC<AccountAndAdminViewProps> = ({
   const [notFound, setNotFound] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [lookupError, setLookupError] = useState<string | null>(null);
+
+  const [customerOrders, setCustomerOrders] = useState<OrderRecord[]>([]);
+  const [loadingCustomerOrders, setLoadingCustomerOrders] = useState(false);
+  const [savedAddresses, setSavedAddresses] = useState<SavedDeliveryAddress[]>(() => {
+    try {
+      const raw = localStorage.getItem(SAVED_ADDRESSES_STORAGE_KEY);
+      return raw ? normalizeSavedAddresses(JSON.parse(raw)) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    if (!customerUser) {
+      setCustomerOrders([]);
+      return;
+    }
+    let active = true;
+    setLoadingCustomerOrders(true);
+    fetch('/api/customer/orders', { credentials: 'include' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (active && data && Array.isArray(data.orders)) {
+          setCustomerOrders(data.orders);
+        }
+      })
+      .catch(() => null)
+      .finally(() => {
+        if (active) setLoadingCustomerOrders(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [customerUser]);
+
+  const handleRemoveAddress = (id: string) => {
+    const next = removeSavedAddress(savedAddresses, id);
+    setSavedAddresses(next);
+    try {
+      localStorage.setItem(SAVED_ADDRESSES_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore storage errors
+    }
+  };
 
   const performLookup = useCallback(
     async (params: { q?: string; orderId?: string; phone?: string }) => {
@@ -243,6 +301,26 @@ export const AccountAndAdminView: React.FC<AccountAndAdminViewProps> = ({
           </div>
         </div>
 
+        {repeatOrderNotice && (
+          <div
+            role="status"
+            data-testid="account-repeat-order-notice"
+            className="mt-5 p-3.5 rounded-2xl bg-[#EEF7F1] border border-[#2B6E44]/30 text-[13px] text-[#2B6E44] flex items-center justify-between gap-2"
+          >
+            <span>{repeatOrderNotice}</span>
+            {onClearRepeatOrderNotice && (
+              <button
+                type="button"
+                onClick={onClearRepeatOrderNotice}
+                aria-label="Dismiss notice"
+                className="text-[#2B6E44] hover:opacity-70 shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+        )}
+
         {activeTab === 'wishlist' ? (
           <div className="mt-8 space-y-6">
             {!customerUser ? (
@@ -333,11 +411,11 @@ export const AccountAndAdminView: React.FC<AccountAndAdminViewProps> = ({
                           className="bg-[#FFFFFF] rounded-2xl border border-[#E5E5DF] p-4 flex flex-col justify-between gap-4"
                         >
                           <div className="flex gap-4">
-                            <div className="w-24 h-24 rounded-xl overflow-hidden bg-[#EFEFEA] shrink-0">
+                            <div className="h-24 w-auto max-w-[112px] rounded-xl overflow-hidden bg-[#EFEFEA] shrink-0 self-start">
                               <SafeImage
                                 src={imageUrl}
                                 alt={`ZORVIQUE ${product.name}`}
-                                className="w-full h-full object-cover"
+                                className="h-24 w-auto max-w-full block"
                               />
                             </div>
                             <div className="min-w-0 flex-1 space-y-1">
@@ -388,6 +466,59 @@ export const AccountAndAdminView: React.FC<AccountAndAdminViewProps> = ({
                     })}
                   </div>
                 )}
+
+                {/* Saved Delivery Addresses Book */}
+                <div
+                  data-testid="account-saved-addresses"
+                  className="bg-[#FFFFFF] rounded-2xl border border-[#E5E5DF] p-5 space-y-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Bookmark className="w-4 h-4 text-[#FF7300]" />
+                      <h2 className="font-display text-base font-bold text-[#111111]">
+                        Saved Delivery Addresses ({savedAddresses.length})
+                      </h2>
+                    </div>
+                    <span className="text-[11px] text-[#6E6E68]">
+                      Available in 1-Tap COD Checkout
+                    </span>
+                  </div>
+                  {savedAddresses.length === 0 ? (
+                    <p className="text-[13px] text-[#6E6E68]">
+                      Save your shipping address during checkout for instant 1-tap COD fill on future drops.
+                    </p>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {savedAddresses.map((addr) => (
+                        <div
+                          key={addr.id}
+                          className="p-3.5 rounded-xl bg-[#F7F7F5] border border-[#DCDCD5] flex items-start justify-between gap-3"
+                        >
+                          <div className="min-w-0 space-y-0.5 text-[12px]">
+                            <p className="font-semibold text-[#111111]">
+                              {addr.label} · {addr.fullName}
+                            </p>
+                            <p className="text-[#52524E] truncate">
+                              {addr.address}, {addr.city}
+                              {addr.postalCode ? ` ${addr.postalCode}` : ''}
+                            </p>
+                            <p className="font-mono text-[11px] text-[#6E6E68]">
+                              {addr.phone}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            aria-label={`Delete saved ${addr.label} address`}
+                            onClick={() => handleRemoveAddress(addr.id)}
+                            className="p-1.5 text-[#8E8E87] hover:text-[#9E2B12] shrink-0"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </>
             )}
           </div>
@@ -663,11 +794,103 @@ export const AccountAndAdminView: React.FC<AccountAndAdminViewProps> = ({
                         : formatPKR(trackedOrder.shippingPkr)}
                     </span>
                   </div>
-                  <span className="font-mono text-[15px] font-bold text-[#111111] tabular-nums">
-                    Total: {formatPKR(trackedOrder.totalPkr)}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-3">
+                    {onRepeatOrder && trackedOrder.items.length > 0 && (
+                      <button
+                        type="button"
+                        data-testid="tracked-order-buy-again"
+                        onClick={() => onRepeatOrder(trackedOrder)}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 text-[12px] font-semibold bg-[#FF7300] text-[#111111] rounded-full hover:bg-[#FF851F] transition-colors"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>Buy Again</span>
+                      </button>
+                    )}
+                    <span className="font-mono text-[15px] font-bold text-[#111111] tabular-nums">
+                      Total: {formatPKR(trackedOrder.totalPkr)}
+                    </span>
+                  </div>
                 </div>
               </div>
+            </div>
+          )}
+
+          {/* Signed-In Customer Order History (1-Tap Repeat Order) */}
+          {customerUser && (
+            <div
+              data-testid="customer-order-history"
+              className="bg-[#FFFFFF] rounded-2xl border border-[#E5E5DF] p-6 space-y-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E5E5DF]">
+                <div>
+                  <h2 className="font-display text-lg font-bold text-[#111111]">
+                    Your Recent Orders
+                  </h2>
+                  <p className="text-[12px] text-[#6E6E68]">
+                    Signed in as {customerUser.email} · Re-order past drops in one tap
+                  </p>
+                </div>
+                {loadingCustomerOrders && (
+                  <span className="font-mono text-[11px] text-[#6E6E68]">Loading...</span>
+                )}
+              </div>
+
+              {customerOrders.length === 0 ? (
+                <p className="text-[13px] text-[#6E6E68]">
+                  No past orders matched your email yet. Place an order with {customerUser.email} or track by Order ID above.
+                </p>
+              ) : (
+                <div className="space-y-3">
+                  {customerOrders.map((ord) => (
+                    <div
+                      key={ord.id}
+                      className="p-4 rounded-xl bg-[#F7F7F5] border border-[#DCDCD5] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-[13px] font-bold text-[#111111]">
+                            {ord.orderNumber}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-[#111111] text-[#F7F7F5]">
+                            {ord.status}
+                          </span>
+                          <span className="text-[11px] text-[#6E6E68]">
+                            {new Date(ord.createdAt).toLocaleDateString('en-GB')}
+                          </span>
+                        </div>
+                        <p className="text-[12px] text-[#52524E] truncate">
+                          {ord.items.map((i) => `${i.productName} (${i.size}) × ${i.quantity}`).join(', ')}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2.5 shrink-0">
+                        <span className="font-mono text-[13px] font-semibold text-[#111111] tabular-nums">
+                          {formatPKR(ord.totalPkr)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOrderLookup(ord.orderNumber);
+                            void performLookup({ q: ord.orderNumber });
+                          }}
+                          className="px-3 py-1.5 text-[11px] font-semibold bg-[#FFFFFF] border border-[#DCDCD5] text-[#111111] rounded-full hover:border-[#111111]"
+                        >
+                          Track
+                        </button>
+                        {onRepeatOrder && ord.items.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => onRepeatOrder(ord)}
+                            className="inline-flex items-center gap-1 px-3.5 py-1.5 text-[11px] font-semibold bg-[#FF7300] text-[#111111] rounded-full hover:bg-[#FF851F]"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>Buy Again</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </div>

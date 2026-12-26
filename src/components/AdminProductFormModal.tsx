@@ -38,6 +38,7 @@ import {
   HoodieProduct,
   HoodieSize,
   HoodieVariant,
+  ProductStatus,
   VariantSizeInventory,
   WeightUnit,
 } from '../lib/types';
@@ -158,6 +159,8 @@ export const AdminProductFormModal: React.FC<AdminProductFormModalProps> = ({
   const [formFeaturedHero, setFormFeaturedHero] = useState(false);
   const [formNewArrival, setFormNewArrival] = useState(true);
   const [formBestSeller, setFormBestSeller] = useState(false);
+  const [formStatus, setFormStatus] = useState<ProductStatus>('Active');
+  const [formShowOnStorefront, setFormShowOnStorefront] = useState(true);
 
   const [recBetterDealEnabled, setRecBetterDealEnabled] = useState(true);
   const [recSimilarEnabled, setRecSimilarEnabled] = useState(true);
@@ -226,6 +229,12 @@ export const AdminProductFormModal: React.FC<AdminProductFormModalProps> = ({
       setFormFeaturedHero(editingProduct.featuredInHero);
       setFormNewArrival(editingProduct.isNewArrival);
       setFormBestSeller(editingProduct.isBestSeller);
+      setFormStatus(
+        editingProduct.status === 'Draft' || editingProduct.status === 'Archived'
+          ? editingProduct.status
+          : 'Active'
+      );
+      setFormShowOnStorefront(editingProduct.showOnStorefront !== false);
 
       const initialProdImages = dedupeMediaUrls([
         editingProduct.primaryImageUrl,
@@ -335,6 +344,8 @@ export const AdminProductFormModal: React.FC<AdminProductFormModalProps> = ({
       setFormFeaturedHero(false);
       setFormNewArrival(true);
       setFormBestSeller(false);
+      setFormStatus('Active');
+      setFormShowOnStorefront(true);
       setProductImages([]);
       setPrimaryImageUrl('');
       setProductVideos([]);
@@ -691,6 +702,8 @@ export const AdminProductFormModal: React.FC<AdminProductFormModalProps> = ({
       featuredInHero: formFeaturedHero,
       isNewArrival: formNewArrival,
       isBestSeller: formBestSeller,
+      status: formStatus,
+      showOnStorefront: formShowOnStorefront,
       shortDescription:
         formDesc.trim() ||
         (formattedWeightStr
@@ -1088,18 +1101,18 @@ export const AdminProductFormModal: React.FC<AdminProductFormModalProps> = ({
           </div>
 
           {productImages.length > 0 && (
-            <div className="grid grid-cols-3 sm:grid-cols-4 gap-2.5 pt-1">
+            <div className="columns-2 sm:columns-3 md:columns-4 gap-2.5 pt-1">
               {productImages.map((url, idx) => {
                 const isPrimary = (primaryImageUrl || productImages[0]) === url;
                 return (
                   <div
                     key={`${url}-${idx}`}
-                    className={`rounded-xl overflow-hidden border bg-[#141413] p-1.5 space-y-1.5 ${
+                    className={`break-inside-avoid mb-2.5 rounded-xl overflow-hidden border bg-[#141413] p-1.5 space-y-1.5 ${
                       isPrimary ? 'border-[#FF7300]' : 'border-[#2D2D2A]'
                     }`}
                   >
-                    <div className="relative aspect-square rounded-lg overflow-hidden bg-[#0B0B0A]">
-                      <SafeImage src={url} alt={`Product photo ${idx + 1}`} className="w-full h-full object-cover" />
+                    <div className="relative rounded-lg overflow-hidden bg-[#0B0B0A]">
+                      <SafeImage src={url} alt={`Product photo ${idx + 1}`} className="w-full h-auto block" />
                       {isPrimary && (
                         <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-[#FF7300] text-[#0D0D0C] text-[9px] font-bold">
                           Primary
@@ -1674,17 +1687,17 @@ export const AdminProductFormModal: React.FC<AdminProductFormModalProps> = ({
                     </div>
 
                     {variant.images.length > 0 && (
-                      <div className="flex flex-wrap gap-2">
+                      <div className="flex flex-wrap items-start gap-2">
                         {variant.images.map((imgUrl, imgIdx) => (
                           <div
                             key={`${variant.id}-img-${imgIdx}`}
-                            className="w-16 rounded-lg border border-[#2D2D2A] bg-[#141413] p-1 space-y-1"
+                            className="rounded-lg border border-[#2D2D2A] bg-[#141413] p-1 space-y-1"
                           >
-                            <div className="aspect-square rounded overflow-hidden">
+                            <div className="rounded overflow-hidden bg-[#0B0B0A]">
                               <SafeImage
                                 src={imgUrl}
                                 alt={`${variant.colorName} ${imgIdx + 1}`}
-                                className="w-full h-full object-cover"
+                                className="h-20 w-auto max-w-[96px] block"
                               />
                             </div>
                             <div className="flex items-center justify-between">
@@ -1859,11 +1872,11 @@ export const AdminProductFormModal: React.FC<AdminProductFormModalProps> = ({
                       className="flex items-center justify-between gap-2.5 p-2.5 rounded-xl bg-[#141413] border border-[#262624]"
                     >
                       <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                        <div className="w-10 h-10 rounded-lg overflow-hidden bg-[#1C1C1A] shrink-0">
+                        <div className="h-10 w-auto max-w-[48px] rounded-lg overflow-hidden bg-[#1C1C1A] shrink-0">
                           <SafeImage
                             src={getPrimaryProductImage(cand)}
                             alt={cand.name}
-                            className="w-full h-full object-cover"
+                            className="h-10 w-auto max-w-full block"
                           />
                         </div>
                         <div className="min-w-0 flex-1">
@@ -1952,11 +1965,11 @@ export const AdminProductFormModal: React.FC<AdminProductFormModalProps> = ({
                             <span className="text-[10px] font-mono text-[#8E8E87] w-4">
                               {idx + 1}.
                             </span>
-                            <div className="w-8 h-8 rounded overflow-hidden bg-[#141413] shrink-0">
+                            <div className="h-8 w-auto max-w-[40px] rounded overflow-hidden bg-[#141413] shrink-0">
                               <SafeImage
                                 src={getPrimaryProductImage(item)}
                                 alt={item.name}
-                                className="w-full h-full object-cover"
+                                className="h-8 w-auto max-w-full block"
                               />
                             </div>
                             <div className="min-w-0 flex-1">
@@ -2042,11 +2055,11 @@ export const AdminProductFormModal: React.FC<AdminProductFormModalProps> = ({
                             <span className="text-[10px] font-mono text-[#8E8E87] w-4">
                               {idx + 1}.
                             </span>
-                            <div className="w-8 h-8 rounded overflow-hidden bg-[#141413] shrink-0">
+                            <div className="h-8 w-auto max-w-[40px] rounded overflow-hidden bg-[#141413] shrink-0">
                               <SafeImage
                                 src={getPrimaryProductImage(item)}
                                 alt={item.name}
-                                className="w-full h-full object-cover"
+                                className="h-8 w-auto max-w-full block"
                               />
                             </div>
                             <div className="min-w-0 flex-1">
@@ -2148,6 +2161,28 @@ export const AdminProductFormModal: React.FC<AdminProductFormModalProps> = ({
               className="accent-[#FF7300]"
             />
             <span>Hero Eligible</span>
+          </label>
+          <label className="inline-flex items-center gap-2">
+            <span className="text-[#8E8E87]">Status:</span>
+            <select
+              aria-label="Product publication status"
+              value={formStatus}
+              onChange={(e) => setFormStatus(e.target.value as ProductStatus)}
+              className="px-2.5 py-1 text-[12px] bg-[#1C1C1A] border border-[#2D2D2A] rounded-lg text-[#FFFFFF]"
+            >
+              <option value="Active">Active</option>
+              <option value="Draft">Draft</option>
+              <option value="Archived">Archived</option>
+            </select>
+          </label>
+          <label className="inline-flex items-center gap-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={formShowOnStorefront}
+              onChange={(e) => setFormShowOnStorefront(e.target.checked)}
+              className="accent-[#FF7300]"
+            />
+            <span>Visible on Storefront</span>
           </label>
         </div>
 

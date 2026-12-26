@@ -33,7 +33,7 @@ export const Footer: React.FC<FooterProps> = ({
       const res = await fetch('/api/newsletter', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email }),
+        body: JSON.stringify({ email, source: 'footer', consentAccepted: true }),
       });
       const data = await res.json();
       if (!res.ok) {

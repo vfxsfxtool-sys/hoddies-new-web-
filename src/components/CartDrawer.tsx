@@ -17,6 +17,8 @@ interface CartDrawerProps {
   items: CartItem[];
   hoodies?: HoodieProduct[];
   settings?: StoreSettings;
+  notice?: string | null;
+  onDismissNotice?: () => void;
   onClose: () => void;
   onUpdateQuantity: (key: string, delta: number) => void;
   onRemoveItem: (key: string) => void;
@@ -29,6 +31,8 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   items,
   hoodies,
   settings = DEFAULT_STORE_SETTINGS,
+  notice = null,
+  onDismissNotice,
   onClose,
   onUpdateQuantity,
   onRemoveItem,
@@ -86,6 +90,26 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
         {/* Animated Multi-Tier Cart Rewards Progress */}
         <CartRewardsProgress subtotalPkr={totals.subtotalPkr} settings={settings} />
 
+        {notice && (
+          <div
+            role="status"
+            data-testid="cart-repeat-notice"
+            className="mx-6 mt-4 px-3.5 py-2.5 rounded-xl bg-[#EEF7F1] border border-[#2B6E44]/30 text-[12px] text-[#2B6E44] flex items-center justify-between gap-2"
+          >
+            <span>{notice}</span>
+            {onDismissNotice && (
+              <button
+                type="button"
+                onClick={onDismissNotice}
+                aria-label="Dismiss bag notice"
+                className="text-[#2B6E44] hover:opacity-70 shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Bag Items */}
         <div className="flex-1 overflow-y-auto px-6 py-5 space-y-4">
           {items.length === 0 ? (
@@ -125,11 +149,11 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                 key={item.key}
                 className="flex gap-4 p-3.5 rounded-2xl bg-[#FFFFFF] border border-[#E5E5DF]"
               >
-                <div className="w-20 h-20 rounded-xl overflow-hidden bg-[#EFEFEA] shrink-0">
+                <div className="h-20 w-auto max-w-[96px] rounded-xl overflow-hidden bg-[#EFEFEA] shrink-0 self-start">
                   <SafeImage
                     src={item.imageUrl}
                     alt={`${item.productName} in ${item.colorName}`}
-                    className="w-full h-full object-cover"
+                    className="h-20 w-auto max-w-full block"
                   />
                 </div>
                 <div className="flex-1 min-w-0 flex flex-col justify-between">

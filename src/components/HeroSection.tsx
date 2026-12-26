@@ -225,7 +225,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
           <div
             role="tablist"
             aria-label="Featured hoodie collections"
-            className="inline-flex items-center gap-1 p-1 bg-[#EFEFEA]/75 backdrop-blur-[6px] backdrop-saturate-150 border border-[#DCDCD5]/90 rounded-full self-start md:self-auto overflow-x-auto max-w-full transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]"
+            className="no-scrollbar inline-flex items-center gap-1 p-1 bg-[#EFEFEA]/75 backdrop-blur-[6px] backdrop-saturate-150 border border-[#DCDCD5]/90 rounded-full self-start md:self-auto overflow-x-auto max-w-full transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]"
           >
             {heroCollections.map((collection, idx) => {
               const isSelected = idx === safeIndex;
@@ -332,7 +332,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                 <SafeImage
                   src={exitingSnapshot.imageUrl}
                   alt=""
-                  className="w-full h-full object-cover brightness-[1.03] contrast-[1.02]"
+                  className="w-full h-full object-contain object-center brightness-[1.03] contrast-[1.02]"
                 />
               </div>
             </div>
@@ -354,7 +354,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                 key={activeVariant.id}
                 src={activeVariantImage}
                 alt={`ZORVIQUE ${activeCollection.name} — ${activeProduct.name} hoodie in ${activeVariant.colorName}`}
-                className="animate-color-fade w-full h-full object-cover brightness-[1.03] contrast-[1.02] transition-transform duration-500 ease-out group-hover:scale-[1.03]"
+                className="animate-color-fade w-full h-full object-contain object-center brightness-[1.03] contrast-[1.02] transition-transform duration-500 ease-out group-hover:scale-[1.03]"
               />
             </button>
           </div>

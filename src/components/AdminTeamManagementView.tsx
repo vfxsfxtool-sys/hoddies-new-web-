@@ -60,6 +60,9 @@ export const AdminTeamManagementView: React.FC<AdminTeamManagementViewProps> = (
   const [resettingMemberId, setResettingMemberId] = useState<string | null>(null);
   const [resetPasswordInput, setResetPasswordInput] = useState('');
   const [nowTickMs, setNowTickMs] = useState(() => Date.now());
+  const [activityCategoryFilter, setActivityCategoryFilter] = useState<
+    'all' | 'order' | 'product' | 'media' | 'team'
+  >('all');
 
   const loadTeam = useCallback(
     async (silent = false) => {
@@ -836,51 +839,94 @@ export const AdminTeamManagementView: React.FC<AdminTeamManagementViewProps> = (
           </div>
 
           {/* Manager Activity Logs */}
-          <div className="bg-[#141413] rounded-2xl border border-[#262624] p-6 space-y-4">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Activity className="w-4 h-4 text-[#FF7300]" />
-                <h2 className="font-display text-lg font-bold text-[#FFFFFF]">
-                  Manager &amp; Access Activity Logs
-                </h2>
-              </div>
-              <span className="font-mono text-[11px] text-[#8E8E87]">
-                {activityLogs.length} events
-              </span>
-            </div>
-
-            {activityLogs.length === 0 ? (
-              <p className="text-[12px] text-[#8E8E87] py-4">
-                No activity recorded yet. Sign-ins, product edits, media uploads, order views, and access revocations appear here in real time.
-              </p>
-            ) : (
-              <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
-                {activityLogs.slice(0, 40).map((log) => (
-                  <div
-                    key={log.id}
-                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-[#1A1A18] border border-[#242422] text-[12px]"
-                  >
-                    <div className="min-w-0">
-                      <p className="text-[#FFFFFF] font-medium truncate">{log.summary}</p>
-                      <p className="text-[11px] font-mono text-[#8E8E87]">
-                        {log.actorRole.toUpperCase()} · {log.actorEmail} · {log.action}
-                      </p>
-                    </div>
-                    <span className="font-mono text-[11px] text-[#8E8E87] shrink-0">
-                      {new Date(log.createdAt).toLocaleString('en-PK')}
+          {(() => {
+            const filteredLogs = activityLogs.filter((log) => {
+              if (activityCategoryFilter === 'all') return true;
+              if (activityCategoryFilter === 'team') {
+                return (
+                  log.targetType === 'team' ||
+                  log.targetType === 'session' ||
+                  !log.targetType
+                );
+              }
+              return log.targetType === activityCategoryFilter;
+            });
+            return (
+              <div
+                data-testid="team-activity-logs"
+                className="bg-[#141413] rounded-2xl border border-[#262624] p-6 space-y-4"
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <Activity className="w-4 h-4 text-[#FF7300]" />
+                    <h2 className="font-display text-lg font-bold text-[#FFFFFF]">
+                      Manager &amp; Access Activity Logs
+                    </h2>
+                    <span className="font-mono text-[11px] text-[#8E8E87]">
+                      ({filteredLogs.length})
                     </span>
                   </div>
-                ))}
-              </div>
-            )}
 
-            <div className="flex items-center gap-2 text-[11px] text-[#8E8E87] pt-1">
-              <ShieldAlert className="w-3.5 h-3.5 text-[#FF9D4D]" />
-              <span>
-                Removing or deactivating a Manager revokes active sessions immediately while keeping all products and orders intact.
-              </span>
-            </div>
-          </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(
+                      [
+                        { id: 'all', label: 'All' },
+                        { id: 'order', label: 'Orders' },
+                        { id: 'product', label: 'Products' },
+                        { id: 'media', label: 'Media' },
+                        { id: 'team', label: 'Team & Auth' },
+                      ] as const
+                    ).map((chip) => (
+                      <button
+                        key={chip.id}
+                        type="button"
+                        onClick={() => setActivityCategoryFilter(chip.id)}
+                        className={`px-3 py-1 rounded-full text-[11px] font-medium border transition-colors ${
+                          activityCategoryFilter === chip.id
+                            ? 'bg-[#FF7300] text-[#0D0D0C] border-[#FF7300] font-bold'
+                            : 'bg-[#1A1A18] text-[#A1A19A] border-[#2D2D2A] hover:text-[#FFFFFF]'
+                        }`}
+                      >
+                        {chip.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {filteredLogs.length === 0 ? (
+                  <p className="text-[12px] text-[#8E8E87] py-4">
+                    No activity events match this filter yet.
+                  </p>
+                ) : (
+                  <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                    {filteredLogs.slice(0, 40).map((log) => (
+                      <div
+                        key={log.id}
+                        className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-[#1A1A18] border border-[#242422] text-[12px]"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-[#FFFFFF] font-medium truncate">{log.summary}</p>
+                          <p className="text-[11px] font-mono text-[#8E8E87]">
+                            {log.actorRole.toUpperCase()} · {log.actorEmail} · {log.action}
+                          </p>
+                        </div>
+                        <span className="font-mono text-[11px] text-[#8E8E87] shrink-0">
+                          {new Date(log.createdAt).toLocaleString('en-PK')}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="flex items-center gap-2 text-[11px] text-[#8E8E87] pt-1">
+                  <ShieldAlert className="w-3.5 h-3.5 text-[#FF9D4D]" />
+                  <span>
+                    Removing or deactivating a Manager revokes active sessions immediately while keeping all products and orders intact.
+                  </span>
+                </div>
+              </div>
+            );
+          })()}
         </div>
       </div>
     </div>

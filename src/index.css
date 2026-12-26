@@ -28,14 +28,133 @@
   }
 }
 
+@keyframes marqueeScrollRight {
+  0% {
+    transform: translateX(-50%);
+  }
+  100% {
+    transform: translateX(0);
+  }
+}
+
 .animate-marquee {
   display: flex;
   width: max-content;
   animation: marqueeScroll 32s linear infinite;
 }
 
-.animate-marquee:hover {
+.animate-marquee-right {
+  display: flex;
+  width: max-content;
+  animation: marqueeScrollRight 32s linear infinite;
+}
+
+.animate-marquee:hover,
+.animate-marquee-right:hover {
   animation-play-state: paused;
+}
+
+@keyframes tickerSlideInFromBottom {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 100%, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes tickerSlideOutToTop {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0, -100%, 0);
+  }
+}
+
+@keyframes tickerSlideInFromTop {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -100%, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes tickerSlideOutToBottom {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0, 100%, 0);
+  }
+}
+
+.animate-ticker-in-up {
+  animation: tickerSlideInFromBottom 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-ticker-out-up {
+  animation: tickerSlideOutToTop 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-ticker-in-down {
+  animation: tickerSlideInFromTop 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-ticker-out-down {
+  animation: tickerSlideOutToBottom 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes spToastSlideIn {
+  from {
+    opacity: 0;
+    transform: translate3d(-24px, 0, 0) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes spToastRiseIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 20px, 0) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes spToastFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.animate-sp-slide {
+  animation: spToastSlideIn 380ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-sp-rise {
+  animation: spToastRiseIn 380ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-sp-fade {
+  animation: spToastFadeIn 320ms ease-out both;
 }
 
 @keyframes heroSlideInRight {
@@ -264,8 +383,20 @@
   will-change: transform, opacity;
 }
 
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-marquee,
+  .animate-marquee-right,
+  .animate-sp-slide,
+  .animate-sp-rise,
+  .animate-sp-fade,
   .animate-hero-in-right,
   .animate-hero-in-left,
   .animate-hero-out-left,

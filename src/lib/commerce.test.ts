@@ -3,12 +3,16 @@ import assert from 'node:assert/strict';
 import {
   buildAdminOrderWhatsAppUrl,
   buildDefaultCartRewardMilestones,
+  buildRepeatOrderCartItems,
   calculateCartTotals,
   canCancelOrder,
   computeAdminStats,
   computeMilestoneDiscountPkr,
   computePiecewiseRewardsProgress,
+  DEFAULT_WHATSAPP_ORDER_TEMPLATES,
   deriveHeroWord,
+  distributeMasonryColumns,
+  estimatePakistanDeliveryWindow,
   evaluateCartRewards,
   filterAndSortHoodies,
   formatInternationalPakistanPhone,
@@ -32,17 +36,23 @@ import {
   normalizeCartRewardMilestones,
   normalizeCollections,
   normalizeProducts,
+  normalizeSavedAddresses,
   normalizeStoreSettings,
   normalizeVariant,
+  normalizeWhatsappOrderTemplates,
   parseProductWeightFields,
   parseStoredCart,
   phonesMatch,
+  removeSavedAddress,
+  renderOrderWhatsAppMessage,
   resolveCollectionProducts,
   resolveProductRecommendations,
   restoreOrderStockOnce,
   sanitizeOrderForTracking,
   sanitizeProductRecommendationsConfig,
+  sanitizeReviewPhotoUrls,
   splitPKR,
+  upsertSavedAddress,
   validateAndApplyOrderStock,
   validateNewsletterEmail,
   validatePakistanCheckout,
@@ -1416,5 +1426,161 @@ test('validateNewsletterEmail validates format, normalizes casing, and rejects d
   const dup = validateNewsletterEmail('alex@zorvique.pk', ['ALEX@zorvique.pk']);
   assert.equal(dup.ok, false);
 });
+
+test('distributeMasonryColumns distributes items round-robin across responsive column counts', () => {
+  assert.deepEqual(distributeMasonryColumns(['a', 'b', 'c', 'd', 'e', 'f'], 4), [
+    ['a', 'e'],
+    ['b', 'f'],
+    ['c'],
+    ['d'],
+  ]);
+  assert.deepEqual(distributeMasonryColumns(['a', 'b', 'c'], 2), [
+    ['a', 'c'],
+    ['b'],
+  ]);
+  assert.deepEqual(distributeMasonryColumns(['x', 'y'], 0), [['x', 'y']]);
+  assert.deepEqual(distributeMasonryColumns([], 4), [[], [], [], []]);
+});
+
+test('renderOrderWhatsAppMessage and buildAdminOrderWhatsAppUrl interpolate templates accurately', () => {
+  const sampleOrder: OrderRecord = {
+    ...INITIAL_ORDERS[0],
+    orderNumber: 'ZRV-5090',
+    status: 'Dispatched',
+    totalPkr: 19600,
+    customer: {
+      ...INITIAL_ORDERS[0].customer,
+      fullName: 'Usman Tariq',
+      phone: '03001234567',
+      city: 'Islamabad',
+      address: 'House 7, F-7/2',
+      paymentMethod: 'COD',
+    },
+  };
+  const customSettings = normalizeStoreSettings(
+    {
+      brandName: 'ZORVIQUE',
+      whatsappOrderTemplates: {
+        ...DEFAULT_WHATSAPP_ORDER_TEMPLATES,
+        Dispatched: 'Hi {customerName}, {brandName} #{orderNumber} shipped to {city} ({total}).',
+      },
+    },
+    DEFAULT_STORE_SETTINGS
+  );
+  const msg = renderOrderWhatsAppMessage(sampleOrder, customSettings);
+  assert.equal(msg, 'Hi Usman Tariq, ZORVIQUE #ZRV-5090 shipped to Islamabad (PKR 19,600).');
+  const url = buildAdminOrderWhatsAppUrl('03001234567', 'ZRV-5090', msg);
+  assert.ok(url.startsWith('https://wa.me/923001234567?text='));
+  assert.ok(decodeURIComponent(url).includes('ZRV-5090'));
+});
+
+test('estimatePakistanDeliveryWindow maps Pakistani cities and skips Sundays', () => {
+  const mondayMorning = new Date(2026, 11, 28, 11, 0, 0); // Mon Dec 28, 2026
+  const lhr = estimatePakistanDeliveryWindow('Lahore', mondayMorning);
+  assert.equal(lhr.minWorkingDays, 1);
+  assert.equal(lhr.maxWorkingDays, 2);
+  assert.ok(lhr.estimatedRangeText.includes('Dec 29'));
+
+  const khi = estimatePakistanDeliveryWindow('Karachi', mondayMorning);
+  assert.equal(khi.minWorkingDays, 3);
+  assert.equal(khi.maxWorkingDays, 4);
+
+  const qta = estimatePakistanDeliveryWindow('Quetta', mondayMorning);
+  assert.equal(qta.minWorkingDays, 4);
+  assert.equal(qta.maxWorkingDays, 6);
+});
+
+test('saved delivery address CRUD helpers normalize, deduplicate, switch defaults, and delete cleanly', () => {
+  let list = upsertSavedAddress([], {
+    label: 'Home',
+    fullName: 'Ayesha Malik',
+    phone: '03001112233',
+    email: 'ayesha@example.pk',
+    city: 'Lahore',
+    address: 'House 12, Block C, DHA Phase 5',
+    postalCode: '54792',
+    isDefault: true,
+  });
+  assert.equal(list.length, 1);
+  assert.equal(list[0].isDefault, true);
+
+  list = upsertSavedAddress(list, {
+    label: 'Studio Office',
+    fullName: 'Ayesha Malik',
+    phone: '03001112233',
+    email: 'ayesha@example.pk',
+    city: 'Islamabad',
+    address: 'Suite 4, Blue Area',
+    postalCode: '44000',
+    isDefault: true,
+  });
+  assert.equal(list.length, 2);
+  assert.equal(list.filter((a) => a.isDefault).length, 1);
+  assert.equal(list[0].label, 'Studio Office');
+
+  const normalized = normalizeSavedAddresses([...list, { bad: true }]);
+  assert.equal(normalized.length, 2);
+
+  const afterRemove = removeSavedAddress(list, list[0].id);
+  assert.equal(afterRemove.length, 1);
+  assert.equal(afterRemove[0].isDefault, true);
+});
+
+test('sanitizeReviewPhotoUrls validates and caps photo URLs at 3', () => {
+  const cleaned = sanitizeReviewPhotoUrls([
+    '/uploads/rev1.jpg',
+    'javascript:alert(1)',
+    '/uploads/rev1.jpg',
+    'https://cdn.example.com/look.webp',
+    '/assets/a.png',
+    '/uploads/rev4.jpg',
+  ]);
+  assert.deepEqual(cleaned, [
+    '/uploads/rev1.jpg',
+    'https://cdn.example.com/look.webp',
+    '/assets/a.png',
+  ]);
+});
+
+test('buildRepeatOrderCartItems maps available items, skips out-of-stock SKUs, and clamps quantities', () => {
+  const firstProd = INITIAL_HOODIES[0];
+  const firstVar = firstProd.variants[0];
+  const order: OrderRecord = {
+    ...INITIAL_ORDERS[0],
+    items: [
+      {
+        key: `${firstProd.id}::${firstVar.id}::M`,
+        productId: firstProd.id,
+        productName: firstProd.name,
+        category: firstProd.category,
+        variantId: firstVar.id,
+        colorName: firstVar.colorName,
+        imageUrl: firstVar.imageUrl,
+        size: 'M',
+        pricePkr: firstProd.pricePkr,
+        quantity: 999,
+      },
+      {
+        key: 'missing::v::L',
+        productId: 'non-existent-id',
+        productName: 'Ghost Hoodie',
+        category: 'Heavyweight',
+        variantId: 'v',
+        colorName: 'Black',
+        imageUrl: '',
+        size: 'L',
+        pricePkr: 9000,
+        quantity: 1,
+      },
+    ],
+  };
+
+  const result = buildRepeatOrderCartItems(order, INITIAL_HOODIES);
+  assert.equal(result.itemsToAdd.length, 1);
+  assert.ok(result.itemsToAdd[0].quantity > 0 && result.itemsToAdd[0].quantity < 999);
+  assert.equal(result.adjustedNames.length, 1);
+  assert.equal(result.unavailableNames.length, 1);
+});
+
 
 

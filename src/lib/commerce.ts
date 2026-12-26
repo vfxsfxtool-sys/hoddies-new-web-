@@ -12,11 +12,20 @@ import {
   OrderRecord,
   OrderStatus,
   ProductRecommendationsConfig,
+  SavedDeliveryAddress,
   SizeStockStatus,
   StoreSettings,
   VariantSizeInventory,
   WeightUnit,
+  WhatsappOrderTemplates,
 } from './types';
+import {
+  normalizeAnnouncementBarSettings,
+  normalizeNavigationMenu,
+  normalizeNewsletterPopupSettings,
+  normalizeProductStatus,
+  normalizeSocialProofSettings,
+} from './marketing';
 
 export const FREE_SHIPPING_THRESHOLD_PKR = 12000;
 export const STANDARD_SHIPPING_PKR = 350;
@@ -1171,10 +1180,76 @@ export function formatInternationalPakistanPhone(raw: string): string {
   return digits;
 }
 
-export function buildAdminOrderWhatsAppUrl(phone: string, orderNumber: string): string {
+export const DEFAULT_WHATSAPP_ORDER_TEMPLATES: WhatsappOrderTemplates = {
+  Pending:
+    'Assalam-o-Alaikum {customerName}! This is {brandName}. We received your order #{orderNumber} ({items}) for {total}. Please reply YES to confirm dispatch to {city}.',
+  Confirmed:
+    'Assalam-o-Alaikum {customerName}! Great news — your {brandName} order #{orderNumber} ({total}) is confirmed and being QC-packed at our Faisalabad studio for {city}.',
+  Dispatched:
+    'Assalam-o-Alaikum {customerName}! Your {brandName} parcel #{orderNumber} is dispatched to {city} ({address}). Total payable ({paymentMethod}): {total}.',
+  Delivered:
+    'Assalam-o-Alaikum {customerName}! Your {brandName} order #{orderNumber} has been delivered. Hope the heavyweight fleece fits perfectly — let us know if you need a size swap.',
+  Cancelled:
+    'Assalam-o-Alaikum {customerName}, your {brandName} order #{orderNumber} has been cancelled as requested. Message us anytime if you would like to reorder.',
+};
+
+export function normalizeWhatsappOrderTemplates(
+  raw?: Partial<Record<OrderStatus, unknown>> | null
+): WhatsappOrderTemplates {
+  const out: WhatsappOrderTemplates = { ...DEFAULT_WHATSAPP_ORDER_TEMPLATES };
+  if (!raw || typeof raw !== 'object') return out;
+  const statuses: OrderStatus[] = ['Pending', 'Confirmed', 'Dispatched', 'Delivered', 'Cancelled'];
+  for (const st of statuses) {
+    const val = raw[st];
+    if (typeof val === 'string' && val.trim().length > 0) {
+      out[st] = val.trim().slice(0, 600);
+    }
+  }
+  return out;
+}
+
+export function renderOrderWhatsAppMessage(
+  order: OrderRecord,
+  settings?: Partial<StoreSettings>,
+  statusOverride?: OrderStatus
+): string {
+  const status = statusOverride || order.status || 'Pending';
+  const templates = normalizeWhatsappOrderTemplates(settings?.whatsappOrderTemplates);
+  const template = templates[status] || DEFAULT_WHATSAPP_ORDER_TEMPLATES.Pending;
+  const cleanOrderRef = String(order.orderNumber || order.id || '').replace(/^#/, '').trim();
+  const itemsText =
+    (order.items || [])
+      .map((item) => `The ${item.productName} (${item.colorName}, ${item.size}) ×${item.quantity}`)
+      .join(', ') || 'ZORVIQUE order';
+  const brandName = String(settings?.brandName || 'ZORVIQUE').trim() || 'ZORVIQUE';
+  const replacements: Record<string, string> = {
+    '{customerName}': order.customer?.fullName || 'Customer',
+    '{orderNumber}': cleanOrderRef,
+    '{total}': formatPKR(order.totalPkr || 0),
+    '{items}': itemsText,
+    '{city}': order.customer?.city || 'Pakistan',
+    '{address}': order.customer?.address || '',
+    '{paymentMethod}': order.customer?.paymentMethod || 'COD',
+    '{brandName}': brandName,
+  };
+  let rendered = template;
+  for (const [token, value] of Object.entries(replacements)) {
+    rendered = rendered.split(token).join(value);
+  }
+  return rendered.trim();
+}
+
+export function buildAdminOrderWhatsAppUrl(
+  phone: string,
+  orderNumber: string,
+  customMessage?: string
+): string {
   const intlPhone = formatInternationalPakistanPhone(phone);
   const cleanOrderRef = String(orderNumber || '').replace(/^#/, '').trim();
-  const message = `Assalam-o-Alaikum! This is ZORVIQUE. We received your order #${cleanOrderRef}. Please confirm that you would like us to process your order.`;
+  const message =
+    typeof customMessage === 'string' && customMessage.trim().length > 0
+      ? customMessage.trim()
+      : `Assalam-o-Alaikum! This is ZORVIQUE. We received your order #${cleanOrderRef}. Please confirm that you would like us to process your order.`;
   return `https://wa.me/${intlPhone}?text=${encodeURIComponent(message)}`;
 }
 
@@ -1666,6 +1741,7 @@ export function normalizeStoreSettings(
   if (!raw || typeof raw !== 'object') {
     return {
       ...defaults,
+      whatsappOrderTemplates: normalizeWhatsappOrderTemplates(defaults.whatsappOrderTemplates),
       cartRewardMilestones: Array.isArray(defaults.cartRewardMilestones)
         ? defaults.cartRewardMilestones
         : buildDefaultCartRewardMilestones(defaults),
@@ -1689,6 +1765,14 @@ export function normalizeStoreSettings(
     heroAutoRotate: bool(raw.heroAutoRotate, defaults.heroAutoRotate),
     announcementActive: bool(raw.announcementActive, defaults.announcementActive),
     announcementText: allowEmptyStr(raw.announcementText, defaults.announcementText),
+    announcementBar: normalizeAnnouncementBarSettings(
+      raw.announcementBar,
+      bool(raw.announcementActive, defaults.announcementActive),
+      allowEmptyStr(raw.announcementText, defaults.announcementText)
+    ),
+    newsletterPopup: normalizeNewsletterPopupSettings(raw.newsletterPopup),
+    socialProof: normalizeSocialProofSettings(raw.socialProof),
+    navigationMenu: normalizeNavigationMenu(raw.navigationMenu),
     showBrandStatement: bool(raw.showBrandStatement, defaults.showBrandStatement),
     showNewArrivals: bool(raw.showNewArrivals, defaults.showNewArrivals),
     showCollectionsCampaign: bool(raw.showCollectionsCampaign, defaults.showCollectionsCampaign),
@@ -1806,6 +1890,9 @@ export function normalizeStoreSettings(
     paymentAccountHolder: str(raw.paymentAccountHolder, defaults.paymentAccountHolder),
     paymentAccountNumber: str(raw.paymentAccountNumber, defaults.paymentAccountNumber),
     whatsappNumber: str(raw.whatsappNumber, defaults.whatsappNumber),
+    whatsappOrderTemplates: normalizeWhatsappOrderTemplates(
+      raw.whatsappOrderTemplates ?? defaults.whatsappOrderTemplates
+    ),
     supportHours: str(raw.supportHours, defaults.supportHours),
     footerTagline: str(raw.footerTagline, defaults.footerTagline),
     footerCopyright: str(raw.footerCopyright, defaults.footerCopyright),
@@ -2245,6 +2332,8 @@ export function normalizeProducts(
 
       const baseNormalized: HoodieProduct = {
         ...prod,
+        status: normalizeProductStatus(prod.status),
+        showOnStorefront: prod.showOnStorefront !== false,
         pricePkr,
         ...(compareAtPkr ? { compareAtPkr } : { compareAtPkr: undefined }),
         gsm: rawGsm,
@@ -2307,3 +2396,297 @@ export function validateNewsletterEmail(
   }
   return { ok: true, email };
 }
+
+export function distributeMasonryColumns<T>(items: readonly T[], columnCount: number): T[][] {
+  const safeCols = Math.max(1, Math.min(6, Math.floor(columnCount) || 1));
+  const columns: T[][] = Array.from({ length: safeCols }, () => []);
+  for (let i = 0; i < items.length; i += 1) {
+    columns[i % safeCols].push(items[i]);
+  }
+  return columns;
+}
+
+export function sanitizeReviewPhotoUrls(raw: unknown, maxPhotos = 3): string[] {
+  if (!Array.isArray(raw)) return [];
+  const cap = Math.max(1, Math.min(6, Math.round(maxPhotos)));
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const clean = item.trim();
+    if (!clean || clean.length > 600) continue;
+    const validPath =
+      clean.startsWith('/uploads/') ||
+      clean.startsWith('/assets/') ||
+      clean.startsWith('/src/assets/') ||
+      /^https?:\/\/\S+$/i.test(clean);
+    if (!validPath || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+    if (out.length >= cap) break;
+  }
+  return out;
+}
+
+export interface PakistanDeliveryEstimate {
+  city: string;
+  minWorkingDays: number;
+  maxWorkingDays: number;
+  tierLabel: string;
+  courierLabel: string;
+  earliestDateIso: string;
+  latestDateIso: string;
+  estimatedRangeText: string;
+}
+
+function addWorkingDays(startDate: Date, workingDays: number): Date {
+  const d = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate());
+  let added = 0;
+  while (added < workingDays) {
+    d.setDate(d.getDate() + 1);
+    // Pakistan couriers (Leopards / TCS) deliver Mon-Sat (Sunday day 0 skipped)
+    if (d.getDay() !== 0) {
+      added += 1;
+    }
+  }
+  return d;
+}
+
+function formatShortDeliveryDate(date: Date): string {
+  return date.toLocaleDateString('en-US', {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+  });
+}
+
+export function estimatePakistanDeliveryWindow(
+  cityRaw: string,
+  referenceDate: Date = new Date()
+): PakistanDeliveryEstimate {
+  const city = String(cityRaw || 'Lahore').trim() || 'Lahore';
+  const normalized = city.toLowerCase();
+
+  let minWorkingDays = 3;
+  let maxWorkingDays = 4;
+  let tierLabel = 'Major City Express';
+  let courierLabel = 'TCS / Leopards Express';
+
+  if (normalized === 'lahore' || normalized === 'faisalabad') {
+    minWorkingDays = 1;
+    maxWorkingDays = 2;
+    tierLabel = 'Studio Hub Priority';
+    courierLabel = 'Same-Hub Leopards / Rider';
+  } else if (
+    ['islamabad', 'rawalpindi', 'multan', 'gujranwala', 'sialkot', 'bahawalpur'].includes(
+      normalized
+    )
+  ) {
+    minWorkingDays = 2;
+    maxWorkingDays = 3;
+    tierLabel = 'Punjab & Capital Express';
+    courierLabel = 'Leopards / TCS Overnight';
+  } else if (['karachi', 'peshawar', 'hyderabad', 'abbottabad', 'mardan', 'sukkur'].includes(normalized)) {
+    minWorkingDays = 3;
+    maxWorkingDays = 4;
+    tierLabel = 'Nationwide Air / Trunk';
+    courierLabel = 'TCS / Leopards Tracked';
+  } else if (normalized === 'quetta' || normalized === 'other') {
+    minWorkingDays = 4;
+    maxWorkingDays = 6;
+    tierLabel = 'Extended Regional Route';
+    courierLabel = 'TCS / Post Tracked';
+  }
+
+  // Cutoff after 4pm pushes dispatch by 1 working day
+  const cutoffAdjusted =
+    referenceDate.getHours() >= 16 ? addWorkingDays(referenceDate, 1) : referenceDate;
+  const earliest = addWorkingDays(cutoffAdjusted, minWorkingDays);
+  const latest = addWorkingDays(cutoffAdjusted, maxWorkingDays);
+
+  return {
+    city,
+    minWorkingDays,
+    maxWorkingDays,
+    tierLabel,
+    courierLabel,
+    earliestDateIso: earliest.toISOString(),
+    latestDateIso: latest.toISOString(),
+    estimatedRangeText: `${formatShortDeliveryDate(earliest)} – ${formatShortDeliveryDate(latest)}`,
+  };
+}
+
+export function normalizeSavedAddresses(raw: unknown): SavedDeliveryAddress[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: SavedDeliveryAddress[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const item = entry as Partial<SavedDeliveryAddress>;
+    const fullName = String(item.fullName || '').trim().slice(0, 80);
+    const phone = String(item.phone || '').trim().slice(0, 24);
+    const city = String(item.city || 'Lahore').trim().slice(0, 50) || 'Lahore';
+    const address = String(item.address || '').trim().slice(0, 240);
+    if (!fullName || !phone || !address) continue;
+    const id =
+      typeof item.id === 'string' && item.id.trim()
+        ? item.id.trim()
+        : `addr-${out.length + 1}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push({
+      id,
+      label: String(item.label || 'Home').trim().slice(0, 32) || 'Home',
+      fullName,
+      phone,
+      email: String(item.email || '').trim().toLowerCase().slice(0, 140),
+      city,
+      address,
+      postalCode: String(item.postalCode || '').trim().slice(0, 16),
+      isDefault: Boolean(item.isDefault),
+      updatedAt:
+        typeof item.updatedAt === 'string' && item.updatedAt
+          ? item.updatedAt
+          : new Date().toISOString(),
+    });
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
+export function upsertSavedAddress(
+  existing: SavedDeliveryAddress[],
+  input: Omit<SavedDeliveryAddress, 'id' | 'updatedAt'> & { id?: string }
+): SavedDeliveryAddress[] {
+  const nowIso = new Date().toISOString();
+  const cleanLabel = String(input.label || 'Home').trim().slice(0, 32) || 'Home';
+  const cleanAddress = String(input.address || '').trim().slice(0, 240);
+  const cleanCity = String(input.city || 'Lahore').trim().slice(0, 50) || 'Lahore';
+  const cleanPhone = String(input.phone || '').trim().slice(0, 24);
+  const cleanName = String(input.fullName || '').trim().slice(0, 80);
+  const cleanEmail = String(input.email || '').trim().toLowerCase().slice(0, 140);
+  const cleanPostal = String(input.postalCode || '').trim().slice(0, 16);
+
+  if (!cleanName || !cleanPhone || !cleanAddress) return existing;
+
+  const matchedIdx = existing.findIndex(
+    (a) =>
+      (input.id && a.id === input.id) ||
+      (a.address.toLowerCase() === cleanAddress.toLowerCase() &&
+        a.city.toLowerCase() === cleanCity.toLowerCase())
+  );
+
+  const nextId =
+    matchedIdx >= 0
+      ? existing[matchedIdx].id
+      : input.id || `addr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+
+  const nextRecord: SavedDeliveryAddress = {
+    id: nextId,
+    label: cleanLabel,
+    fullName: cleanName,
+    phone: cleanPhone,
+    email: cleanEmail,
+    city: cleanCity,
+    address: cleanAddress,
+    postalCode: cleanPostal,
+    isDefault: input.isDefault ?? existing.length === 0,
+    updatedAt: nowIso,
+  };
+
+  let nextList: SavedDeliveryAddress[];
+  if (matchedIdx >= 0) {
+    nextList = existing.map((a, idx) => (idx === matchedIdx ? nextRecord : a));
+  } else {
+    nextList = [nextRecord, ...existing].slice(0, 8);
+  }
+
+  if (nextRecord.isDefault) {
+    nextList = nextList.map((a) => ({ ...a, isDefault: a.id === nextRecord.id }));
+  }
+  return nextList;
+}
+
+export function removeSavedAddress(
+  existing: SavedDeliveryAddress[],
+  addressId: string
+): SavedDeliveryAddress[] {
+  const filtered = existing.filter((a) => a.id !== addressId);
+  if (filtered.length > 0 && !filtered.some((a) => a.isDefault)) {
+    filtered[0] = { ...filtered[0], isDefault: true };
+  }
+  return filtered;
+}
+
+export function buildRepeatOrderCartItems(
+  order: OrderRecord,
+  products: HoodieProduct[]
+): {
+  itemsToAdd: CartItem[];
+  unavailableNames: string[];
+  adjustedNames: string[];
+} {
+  const itemsToAdd: CartItem[] = [];
+  const unavailableNames: string[] = [];
+  const adjustedNames: string[] = [];
+
+  for (const prevItem of order.items || []) {
+    const product = products.find(
+      (p) => p.id === prevItem.productId && (p.status || 'Active') === 'Active'
+    );
+    if (!product) {
+      unavailableNames.push(`${prevItem.productName} (${prevItem.colorName}, ${prevItem.size})`);
+      continue;
+    }
+
+    const variant =
+      product.variants.find((v) => v.id === prevItem.variantId) ||
+      product.variants.find(
+        (v) => v.colorName.toLowerCase() === String(prevItem.colorName || '').toLowerCase()
+      ) ||
+      getDefaultVariant(product) ||
+      product.variants[0];
+    if (!variant) {
+      unavailableNames.push(`${prevItem.productName} (${prevItem.size})`);
+      continue;
+    }
+
+    const desiredSize = normalizeSizeLabel(String(prevItem.size || 'L'));
+    const maxStock = getVariantSizeStock(variant, product, desiredSize);
+    const availableFlag = isVariantSizeAvailable(variant, product, desiredSize);
+
+    if (!availableFlag || maxStock <= 0) {
+      unavailableNames.push(`${product.name} (${variant.colorName}, Size ${desiredSize})`);
+      continue;
+    }
+
+    const requestedQty = Math.max(1, Math.round(Number(prevItem.quantity) || 1));
+    const finalQty = Math.min(maxStock, requestedQty);
+    if (finalQty < requestedQty) {
+      adjustedNames.push(`${product.name} (${desiredSize}: qty adjusted to ${finalQty})`);
+    }
+
+    const pricing = getEffectiveVariantPricing(product, variant);
+    const leadImage = getVariantImages(variant, product)[0] || variant.imageUrl || prevItem.imageUrl;
+    const sku = getVariantSku(product, variant, desiredSize);
+
+    itemsToAdd.push({
+      key: `${product.id}::${variant.id}::${desiredSize}`,
+      productId: product.id,
+      productName: product.name,
+      category: product.category,
+      variantId: variant.id,
+      ...(sku ? { sku } : {}),
+      colorName: variant.colorName,
+      imageUrl: leadImage,
+      size: desiredSize,
+      pricePkr: pricing.pricePkr,
+      ...(pricing.compareAtPkr ? { compareAtPkr: pricing.compareAtPkr } : {}),
+      quantity: finalQty,
+    });
+  }
+
+  return { itemsToAdd, unavailableNames, adjustedNames };
+}
+
+

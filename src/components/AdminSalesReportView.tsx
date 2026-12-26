@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
   CheckCircle2,
   Clock,
@@ -12,9 +13,11 @@ import {
   TrendingUp,
   Truck,
   Users,
+  Wallet,
 } from 'lucide-react';
 import { formatPKR } from '../lib/commerce';
 import {
+  computeInventoryHealthSummary,
   computeSalesReport,
   OrderStatusBreakdownNote,
   ReportTimeframe,
@@ -106,6 +109,11 @@ export const AdminSalesReportView: React.FC<AdminSalesReportViewProps> = ({
   const report = useMemo(
     () => computeSalesReport(orders, products, timeframe),
     [orders, products, timeframe]
+  );
+
+  const inventoryHealth = useMemo(
+    () => computeInventoryHealthSummary(products, orders),
+    [products, orders]
   );
 
   const formattedDate = useMemo(
@@ -637,6 +645,142 @@ export const AdminSalesReportView: React.FC<AdminSalesReportViewProps> = ({
               <p className="text-[11px] text-[#8E8E87] leading-snug">{note.description}</p>
             </button>
           ))}
+        </div>
+
+        {/* Inventory Health Valuation & Payment Method Mix */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <div
+            data-testid="report-inventory-health"
+            className="lg:col-span-7 rounded-2xl bg-[#141413] border border-[#262624] p-5 space-y-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Package className="w-4 h-4 text-[#FF7300]" />
+                <h3 className="font-display text-[15px] font-bold text-[#FFFFFF]">
+                  Inventory Valuation &amp; Stock Health
+                </h3>
+              </div>
+              <span className="font-mono text-[11px] text-[#FF9D4D]">
+                {inventoryHealth.activeSkus} Active · {inventoryHealth.totalUnits} Units
+              </span>
+            </div>
+
+            <div className="grid grid-cols-3 gap-3">
+              <div className="p-3 rounded-xl bg-[#1A1A18] border border-[#242422]">
+                <p className="text-[11px] text-[#8E8E87]">Retail Stock Value</p>
+                <p className="font-mono text-[15px] font-bold text-[#FFFFFF] tabular-nums mt-0.5">
+                  {formatPKR(inventoryHealth.totalStockValuePkr)}
+                </p>
+              </div>
+              <div className="p-3 rounded-xl bg-[#1A1A18] border border-[#242422]">
+                <p className="text-[11px] text-[#8E8E87]">Low Stock (&lt;5)</p>
+                <p className="font-mono text-[15px] font-bold text-[#FCD34D] tabular-nums mt-0.5">
+                  {inventoryHealth.lowStockCount} SKUs
+                </p>
+              </div>
+              <div className="p-3 rounded-xl bg-[#1A1A18] border border-[#242422]">
+                <p className="text-[11px] text-[#8E8E87]">Out of Stock</p>
+                <p className="font-mono text-[15px] font-bold text-[#FCA5A5] tabular-nums mt-0.5">
+                  {inventoryHealth.outOfStockCount} SKUs
+                </p>
+              </div>
+            </div>
+
+            {inventoryHealth.lowStockProducts.length === 0 ? (
+              <p className="text-[12px] text-[#6EE7B7]">
+                All active SKUs have healthy stock depth above alert threshold.
+              </p>
+            ) : (
+              <div className="space-y-2 max-h-40 overflow-y-auto pr-1">
+                {inventoryHealth.lowStockProducts.map((risk) => (
+                  <div
+                    key={risk.productId}
+                    className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#1A1A18] border border-[#242422] text-[12px]"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <AlertTriangle
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          risk.status === 'out' ? 'text-[#FCA5A5]' : 'text-[#FCD34D]'
+                        }`}
+                      />
+                      <span className="font-medium text-[#FFFFFF] truncate">
+                        {risk.productName}
+                      </span>
+                      <span className="text-[11px] text-[#8E8E87] shrink-0">
+                        {risk.category}
+                      </span>
+                    </div>
+                    <span
+                      className={`font-mono text-[11px] font-semibold px-2 py-0.5 rounded-full shrink-0 ${
+                        risk.status === 'out'
+                          ? 'bg-[#3B1816] text-[#FCA5A5]'
+                          : 'bg-[#33240C] text-[#FCD34D]'
+                      }`}
+                    >
+                      {risk.totalStock === 0 ? 'Out of Stock' : `${risk.totalStock} left`}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div
+            data-testid="report-payment-mix"
+            className="lg:col-span-5 rounded-2xl bg-[#141413] border border-[#262624] p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Wallet className="w-4 h-4 text-[#FF7300]" />
+                <h3 className="font-display text-[15px] font-bold text-[#FFFFFF]">
+                  COD vs Digital Payment Mix
+                </h3>
+              </div>
+              <span className="font-mono text-[11px] text-[#8E8E87]">Active orders</span>
+            </div>
+
+            {inventoryHealth.paymentMix.codOrders === 0 &&
+            inventoryHealth.paymentMix.digitalOrders === 0 ? (
+              <p className="text-[12px] text-[#8E8E87]">
+                Payment breakdown updates as COD, JazzCash, and Easypaisa orders arrive.
+              </p>
+            ) : (
+              <div className="space-y-3.5">
+                {[
+                  {
+                    method: 'Cash on Delivery (COD)',
+                    ordersCount: inventoryHealth.paymentMix.codOrders,
+                    sharePct: inventoryHealth.paymentMix.codSharePct,
+                  },
+                  {
+                    method: 'Digital (JazzCash / Easypaisa)',
+                    ordersCount: inventoryHealth.paymentMix.digitalOrders,
+                    sharePct: inventoryHealth.paymentMix.digitalSharePct,
+                  },
+                ].map((pm) => (
+                  <div key={pm.method} className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[12px]">
+                      <span className="font-semibold text-[#FFFFFF]">
+                        {pm.method}{' '}
+                        <span className="text-[#8E8E87] font-mono font-normal">
+                          ({pm.ordersCount})
+                        </span>
+                      </span>
+                      <span className="font-mono text-[#D4D4CE] tabular-nums">
+                        {pm.sharePct}%
+                      </span>
+                    </div>
+                    <div className="h-2 rounded-full bg-[#1F1F1D] overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-[#FF7300] transition-all"
+                        style={{ width: `${Math.min(100, pm.sharePct)}%` }}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Live Orders Ledger */}

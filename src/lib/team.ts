@@ -14,6 +14,7 @@ export type AdminPortalTab =
   | 'products'
   | 'orders'
   | 'reviews'
+  | 'marketing'
   | 'team'
   | 'settings';
 
@@ -30,6 +31,8 @@ export type AdminPermissionAction =
   | 'team:manage'
   | 'reviews:moderate'
   | 'subscribers:read'
+  | 'marketing:manage'
+  | 'campaigns:send'
   | 'analytics:read';
 
 export const OWNER_TABS: readonly AdminPortalTab[] = [
@@ -38,6 +41,7 @@ export const OWNER_TABS: readonly AdminPortalTab[] = [
   'products',
   'orders',
   'reviews',
+  'marketing',
   'team',
   'settings',
 ];
